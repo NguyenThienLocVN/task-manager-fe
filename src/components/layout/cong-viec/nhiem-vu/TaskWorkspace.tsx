@@ -50,7 +50,6 @@ type TaskForm = {
   title: string;
   description: string;
   documentId: string;
-  organizationId: string;
   departmentId: string;
   assigneeId: string;
   startDate: string;
@@ -104,7 +103,6 @@ const INITIAL_FORM: TaskForm = {
   title: "",
   description: "",
   documentId: "",
-  organizationId: "",
   departmentId: "",
   assigneeId: "",
   startDate: new Date().toISOString().slice(0, 10),
@@ -951,7 +949,7 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
     userRoles.has("ADMIN") || userRoles.has("LANH_DAO_CO_QUAN");
   const isDepartmentLeader =
     !canChooseAnyDepartment && userRoles.has("LANH_DAO_PHONG");
-  const departmentLeaderDepartment = departments.find((department) => {
+  const accountDepartment = departments.find((department) => {
     if (!user?.department) return false;
     if (typeof user.department === "string") {
       return department.name.trim().toLocaleLowerCase("vi-VN") ===
@@ -970,8 +968,42 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
           departmentName.trim().toLocaleLowerCase("vi-VN"),
     );
   });
+  const accountOrganizationValue: unknown = user?.organization;
+  const accountOrganizationRecord = record(accountOrganizationValue);
+  const accountOrganizationId = text(
+    accountOrganizationRecord?.id ??
+      accountOrganizationRecord?.organizationId ??
+      accountOrganizationRecord?.organization_id,
+  );
+  const accountOrganizationName = text(
+    typeof accountOrganizationValue === "string"
+      ? accountOrganizationValue
+      : accountOrganizationRecord?.name ??
+          accountOrganizationRecord?.organizationName ??
+          accountOrganizationRecord?.organization_name,
+  ).trim();
+  const accountOrganization = organizations.find(
+    (organization) =>
+      organization.id === accountOrganizationId ||
+      organization.id === accountOrganizationName ||
+      (Boolean(accountOrganizationName) &&
+        organization.name.trim().toLocaleLowerCase("vi-VN") ===
+          accountOrganizationName.toLocaleLowerCase("vi-VN")),
+  );
+  const currentOrganizationId =
+    accountOrganization?.id ||
+    accountOrganizationId ||
+    accountDepartment?.organizationId ||
+    "";
+  const currentOrganizationName =
+    accountOrganization?.name ?? accountOrganizationName;
+  const currentOrganizationDepartments = departments.filter(
+    (department) =>
+      Boolean(currentOrganizationId) &&
+      department.organizationId === currentOrganizationId,
+  );
   const targetDepartmentId = isDepartmentLeader
-    ? departmentLeaderDepartment?.id ?? ""
+    ? accountDepartment?.id ?? ""
     : form.departmentId;
   const departmentUsers = users.filter((person) =>
     person.id !== String(user?.id ?? "") &&
@@ -1115,6 +1147,13 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
       });
       return;
     }
+    if (!currentOrganizationId) {
+      setNotice({
+        type: "error",
+        text: "Không xác định được cơ quan của tài khoản hiện tại.",
+      });
+      return;
+    }
     const assignmentMode = isDepartmentLeader ? "direct" : form.assignmentMode;
     if (!form.title.trim() || !targetDepartmentId || !form.dueDate) {
       setNotice({ type: "error", text: "Vui lòng nhập tiêu đề, phòng ban và hạn xử lý." });
@@ -1141,13 +1180,13 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
     const targetDepartment = departments.find(
       (item) => item.id === targetDepartmentId,
     );
-    const organizationId = isDepartmentLeader
-      ? targetDepartment?.organizationId
-      : form.organizationId || targetDepartment?.organizationId;
-    if (!organizationId) {
+    if (
+      !targetDepartment ||
+      targetDepartment.organizationId !== currentOrganizationId
+    ) {
       setNotice({
         type: "error",
-        text: "Không xác định được cơ quan của phòng ban đã chọn.",
+        text: "Phòng ban nhận việc phải thuộc cơ quan của tài khoản hiện tại.",
       });
       return;
     }
@@ -1161,7 +1200,7 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
           title: form.title.trim(),
           description: form.description.trim(),
           documentId: form.documentId || null,
-          organizationId,
+          organizationId: currentOrganizationId,
           startDate: form.startDate || null,
           dueDate: form.dueDate,
           priority: TASK_PRIORITY_VALUES[form.priority] ?? 2,
@@ -1601,11 +1640,9 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
                 </fieldset>
               )}
               <div className="grid gap-4 sm:grid-cols-2">
+                <label className="text-sm font-semibold text-slate-700">Cơ quan<input readOnly className={`${inputClass} mt-1.5 bg-slate-50`} value={currentOrganizationName || "Không xác định được cơ quan"} /></label>
                 {canChooseAnyDepartment && (
-                  <>
-                    <label className="text-sm font-semibold text-slate-700">Cơ quan<select className={`${inputClass} mt-1.5`} value={form.organizationId} onChange={(event) => setForm({ ...form, organizationId: event.target.value, departmentId: "" })}><option value="">Chọn cơ quan</option>{organizations.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-                    <label className="text-sm font-semibold text-slate-700">Phòng ban *<select required className={`${inputClass} mt-1.5`} value={form.departmentId} onChange={(event) => setForm({ ...form, departmentId: event.target.value, assigneeId: "" })}><option value="">Chọn phòng ban</option>{departments.filter((item) => !form.organizationId || !item.organizationId || item.organizationId === form.organizationId).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-                  </>
+                  <label className="text-sm font-semibold text-slate-700">Phòng ban *<select required className={`${inputClass} mt-1.5`} value={form.departmentId} onChange={(event) => setForm({ ...form, departmentId: event.target.value, assigneeId: "" })}><option value="">Chọn phòng ban</option>{currentOrganizationDepartments.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
                 )}
                 {(isDepartmentLeader ||
                   (canChooseAnyDepartment && form.assignmentMode === "direct")) && (

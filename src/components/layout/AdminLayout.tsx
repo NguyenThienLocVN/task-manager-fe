@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
-import { Bell, BarChart3, Building2, ChevronRight, ClipboardList, FileText, LayoutDashboard, LoaderCircle, LogOut, LucideIcon, Menu, Network, Send, ShieldCheck, Target, UserRound, UsersRound, X, UserLock } from "lucide-react";
+import { Bell, BarChart3, BookOpen, Building2, ChevronRight, ClipboardList, FileText, LayoutDashboard, LoaderCircle, LogOut, LucideIcon, Menu, Network, Send, ShieldCheck, Target, UserRound, UsersRound, X, UserLock } from "lucide-react";
 import Image from "next/image";
 import { useAuth } from "@/context/AuthContext";
 import { apiRequest as requestApi } from "@/lib/auth/api";
@@ -127,6 +127,15 @@ const menus: {
         href: "/quan-tri/phan-quyen",
         icon: UserLock,
         permission: "ROLE_MANAGE",
+      },
+    ],
+  },
+  {
+    items: [
+      {
+        label: "HƯỚNG DẪN",
+        href: "/quan-tri/huong-dan",
+        icon: BookOpen,
       },
     ],
   },

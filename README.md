@@ -49,6 +49,26 @@ endpoints under `/tasks` (including `GET /tasks/workflow/my-inbox`). Task
 statuses are `NEW`, `ASSIGNED`, `IN_PROGRESS`, `PENDING_REVIEW`, `COMPLETED`,
 and `CANCELLED`.
 
+## System guide
+
+The guide page embeds a YouTube video and previews the PDF guide in `public`.
+If `NEXT_PUBLIC_GUIDE_PDF_URL` is configured, it displays that PDF instead and
+provides a link to download the local PDF guide. The backend must provide these authenticated
+endpoints for the shared update log:
+
+- `GET /app-updates`: returns an array with `id`, `version`, `title`, `content`,
+  `releasedAt` (nullable), and `createdAt`. Unreleased updates are included.
+- `POST /app-updates`: accepts `version`, `title`, `content`, and optional
+  `releasedAt` (an ISO 8601 date-time with timezone, or `null`).
+- `PATCH /app-updates/:id`: accepts the same fields; `releasedAt: null` clears
+  the release date.
+- `DELETE /app-updates/:id`.
+
+The interface only offers create, edit, and delete actions to users with the
+`ADMIN` role. The backend must enforce the same authorization on these
+endpoints: the current API only checks for a valid access token, so frontend
+controls alone cannot prevent other users from modifying updates.
+
 ## File preview
 
 Document and task-result previews are loaded through the authenticated API

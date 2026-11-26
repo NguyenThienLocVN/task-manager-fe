@@ -38,9 +38,11 @@ function responseFilename(disposition: string | null): string {
 export default function FilePreviewModal({
   file,
   onClose,
+  publicFile = false,
 }: {
   file: PreviewFile;
   onClose: () => void;
+  publicFile?: boolean;
 }) {
   const [preview, setPreview] = useState<Preview>({ type: "loading" });
   const [sheetIndex, setSheetIndex] = useState(0);
@@ -67,12 +69,15 @@ export default function FilePreviewModal({
 
     async function load() {
       try {
-        if (!file.path.startsWith("/api/")) {
+        if (publicFile ? !/^\/[\w.-]+\.(?:docx|pdf)$/i.test(file.path) : !file.path.startsWith("/api/")) {
           throw new Error("Đường dẫn tệp không hợp lệ.");
         }
-        const response = await apiFetch(file.path.slice(4), {
-          signal: controller.signal,
-        });
+        const response = publicFile
+          ? await fetch(file.path, { signal: controller.signal })
+          : await apiFetch(file.path.slice(4), { signal: controller.signal });
+        if (!response.ok) {
+          throw new Error(`Không thể tải tệp (${response.status}).`);
+        }
         const downloadedName = responseFilename(response.headers.get("content-disposition"));
         if (active) setResponseName(downloadedName);
         const blob = await response.blob();
@@ -168,7 +173,7 @@ export default function FilePreviewModal({
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [file]);
+  }, [file, publicFile]);
 
   const sheet = preview.type === "excel" ? preview.sheets[sheetIndex] : undefined;
 
