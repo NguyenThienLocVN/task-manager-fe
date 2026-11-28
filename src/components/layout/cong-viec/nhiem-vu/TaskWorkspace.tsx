@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { filterTasksByScope, getTaskScope } from "@/lib/auth/task-scope";
 import { apiRequest } from "@/lib/auth/api";
+import { selectTaskRoute } from "@/lib/task-route-selection";
 import FilePreviewModal, { type PreviewFile } from "@/components/common/FilePreviewModal";
 
 type TaskStatus =
@@ -26,6 +27,7 @@ type Task = {
   departmentName: string;
   organizationName: string;
   assignedById: string;
+  createdById: string;
   assignedByName: string;
   responsibleUserId: string;
   responsibleUserName: string;
@@ -36,6 +38,7 @@ type Task = {
   progress: number;
   result: string;
   resultFiles: TaskResultFile[];
+  isMultiDepartment: boolean;
   isImportant: boolean;
   isConfidential: boolean;
 };
@@ -44,18 +47,20 @@ type TaskResultFile = {
   name: string;
   size: number | null;
   downloadUrl: string;
+  routeId: string;
 };
-type Option = { id: string; name: string; departmentId?: string; organizationId?: string };
+type Option = { id: string; name: string; departmentId?: string; organizationId?: string; isActive?: boolean };
 type TaskForm = {
   title: string;
   description: string;
   documentId: string;
   departmentId: string;
+  departmentIds: string[];
   assigneeId: string;
   startDate: string;
   dueDate: string;
   priority: string;
-  assignmentMode: "department" | "direct";
+  assignmentMode: "department" | "direct" | "multiple";
   isImportant: boolean;
   isConfidential: boolean;
 };
@@ -104,6 +109,7 @@ const INITIAL_FORM: TaskForm = {
   description: "",
   documentId: "",
   departmentId: "",
+  departmentIds: [],
   assigneeId: "",
   startDate: new Date().toISOString().slice(0, 10),
   dueDate: "",
@@ -146,6 +152,7 @@ function normalizeResultFiles(value: unknown): TaskResultFile[] {
       ) || "Tệp kết quả",
       size: Number.isFinite(rawSize) && rawSize >= 0 ? rawSize : null,
       downloadUrl,
+      routeId: text(item.routeId ?? item.route_id),
     }];
   });
 }
@@ -200,8 +207,13 @@ function list(value: unknown, label: string): unknown[] {
 }
 
 function normalizeTask(value: unknown): Task {
-  const item = record(value);
-  if (!item || (typeof item.id !== "string" && typeof item.id !== "number")) {
+  const outer = record(value);
+  const nested = outer && record(outer.task);
+  const item = nested ? { ...outer, ...nested } : outer;
+  const taskId = item && !nested && (item.route_status !== undefined || item.routeStatus !== undefined)
+    ? item.task_id ?? item.taskId ?? item.id
+    : item?.id;
+  if (!item || (typeof taskId !== "string" && typeof taskId !== "number")) {
     throw new Error("Dữ liệu nhiệm vụ không có mã định danh hợp lệ.");
   }
   const department = record(item.department);
@@ -213,10 +225,11 @@ function normalizeTask(value: unknown): Task {
       item.created_by_user ?? item.createdBy ?? item.created_by,
   );
   const assignedByValue = read(item, "assignedBy", "assigned_by");
+  const createdByValue = read(item, "createdBy", "created_by");
   const status = text(item.status).toUpperCase() as TaskStatus;
   const progress = Number(read(item, "progressPercent", "progress_percent"));
   return {
-    id: String(item.id),
+    id: String(taskId),
     code: text(read(item, "taskCode", "task_code")),
     title: text(item.title) || "Nhiệm vụ không có tiêu đề",
     description: text(item.description),
@@ -229,8 +242,10 @@ function normalizeTask(value: unknown): Task {
       (record(assignedByValue)?.id ?? assignedByValue) ??
         read(item, "assignedByUserId", "assigned_by_user_id") ??
         read(item, "createdByUserId", "created_by_user_id") ??
+        (record(createdByValue)?.id ?? createdByValue) ??
         assigner?.id,
     ),
+    createdById: text(read(item, "createdByUserId", "created_by_user_id") ?? record(createdByValue)?.id ?? createdByValue),
     assignedByName: text(
       assigner?.fullName ?? assigner?.full_name ?? assigner?.name ??
       item.assignedByName ?? item.assigned_by_name ??
@@ -252,6 +267,7 @@ function normalizeTask(value: unknown): Task {
     resultFiles: normalizeResultFiles(
       read(item, "resultFiles", "result_files"),
     ),
+    isMultiDepartment: item.isMultiDepartment === true || item.is_multi_department === true,
     isImportant: item.isImportant === true || item.is_important === true,
     isConfidential: item.isConfidential === true || item.is_confidential === true,
   };
@@ -295,6 +311,7 @@ function normalizeOption(value: unknown, kind: "user" | "department" | "organiza
     name,
     departmentId: text(read(item, "departmentId", "department_id") ?? department?.id),
     organizationId: text(read(item, "organizationId", "organization_id") ?? organization?.id),
+    isActive: item.isActive !== false && item.is_active !== false,
   };
 }
 
@@ -822,6 +839,7 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
   const [reviewFile, setReviewFile] = useState<File | null>(null);
   const [delegateUserId, setDelegateUserId] = useState("");
   const [activeAction, setActiveAction] = useState<string | null>(null);
+  const [selectedRouteId, setSelectedRouteId] = useState("");
 
   const loadTasks = useCallback(async () => {
     setIsLoading(true);
@@ -905,11 +923,22 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
 
   const visibleTasks = useMemo(() => {
     const source = activeView === "inbox" ? inboxTasks : activeView === "mine" ? myTasks : tasks;
+    if (activeView !== "all") {
+      const enriched = source.map((task) => {
+        const sharedTask = tasks.find((item) => item.id === task.id && item.isMultiDepartment);
+        return sharedTask ? { ...sharedTask, ...task, isMultiDepartment: true, title: task.title === "Nhiệm vụ không có tiêu đề" ? sharedTask.title : task.title } : task;
+      });
+      const legacy = filterTasksByScope(enriched.filter((task) => !task.isMultiDepartment), user, activeView === "mine" ? "assigned" : scope);
+      return [...legacy, ...enriched.filter((task) => task.isMultiDepartment)].map((task) => resolveTaskNames(task, users, departments));
+    }
+    const accessibleSharedIds = new Set([...inboxTasks, ...myTasks].map((task) => task.id));
+    const scoped = filterTasksByScope(source, user, scope);
     return filterTasksByScope(
-      source.map((task) => resolveTaskNames(task, users, departments)),
-      user,
-      activeView === "mine" ? "assigned" : scope,
-    );
+      source.map((task) => resolveTaskNames(task, users, departments)), user, scope,
+    ).concat(source.filter((task) =>
+      task.isMultiDepartment && !scoped.some((item) => item.id === task.id) &&
+      (accessibleSharedIds.has(task.id) || task.assignedById === String(user?.id ?? "") || task.createdById === String(user?.id ?? "")),
+    ).map((task) => resolveTaskNames(task, users, departments)));
   }, [activeView, departments, inboxTasks, myTasks, scope, tasks, user, users]);
   const filteredTasks = useMemo(() => {
     const search = keyword.trim().toLocaleLowerCase("vi-VN");
@@ -947,12 +976,14 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
   );
   const canChooseAnyDepartment =
     userRoles.has("ADMIN") || userRoles.has("LANH_DAO_CO_QUAN");
+  const canChooseTaskRoute = userRoles.has("LANH_DAO_CO_QUAN");
+  const routeDepartmentLeader = userRoles.has("LANH_DAO_PHONG") && !canChooseTaskRoute;
   const isDepartmentLeader =
     !canChooseAnyDepartment && userRoles.has("LANH_DAO_PHONG");
   const accountDepartment = departments.find((department) => {
     if (!user?.department) return false;
     if (typeof user.department === "string") {
-      return department.name.trim().toLocaleLowerCase("vi-VN") ===
+      return department.id === user.department || department.name.trim().toLocaleLowerCase("vi-VN") ===
         user.department.trim().toLocaleLowerCase("vi-VN");
     }
     if (user.department.id !== undefined) {
@@ -968,6 +999,29 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
           departmentName.trim().toLocaleLowerCase("vi-VN"),
     );
   });
+  const accountDepartmentId = text(
+    user?.departmentId ?? user?.department_id ??
+      (typeof user?.department === "object" ? user.department?.id : ""),
+  ) || accountDepartment?.id || "";
+  const routeSelection = selectTaskRoute(detail?.routes ?? [], {
+    canChoose: canChooseTaskRoute,
+    selectedRouteId,
+    isDepartmentLeader: routeDepartmentLeader,
+    departmentId: accountDepartmentId,
+    userId: text(user?.id),
+  });
+  const effectiveRouteId = routeSelection.routeId;
+  const automaticSelectedRoute = detail?.task.isMultiDepartment && !canChooseTaskRoute
+    ? detail.routes.find((route) => text(route.id) === effectiveRouteId)
+    : undefined;
+  const automaticProgress = automaticSelectedRoute
+    ? Number(read(automaticSelectedRoute, "progressPercent", "progress_percent"))
+    : NaN;
+  useEffect(() => {
+    if (!Number.isFinite(automaticProgress)) return;
+    const timer = window.setTimeout(() => setProgressPercent(automaticProgress), 0);
+    return () => window.clearTimeout(timer);
+  }, [automaticProgress, effectiveRouteId, detail?.task.id]);
   const accountOrganizationValue: unknown = user?.organization;
   const accountOrganizationRecord = record(accountOrganizationValue);
   const accountOrganizationId = text(
@@ -1000,7 +1054,7 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
   const currentOrganizationDepartments = departments.filter(
     (department) =>
       Boolean(currentOrganizationId) &&
-      department.organizationId === currentOrganizationId,
+      department.organizationId === currentOrganizationId && department.isActive,
   );
   const targetDepartmentId = isDepartmentLeader
     ? accountDepartment?.id ?? ""
@@ -1019,7 +1073,8 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
     setDetailLoading(true);
     setDetailError(null);
     if (!preserveTab) setDetailTab("overview");
-    setProgressPercent(task.progress);
+    if (!preserveTab) setSelectedRouteId("");
+    if (!preserveTab) setProgressPercent(task.progress);
     setActionNote("");
     setAcceptNote("");
     setReviewComment("");
@@ -1087,7 +1142,7 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
           routes,
         });
         setSelectedTask(detailedTask);
-        setProgressPercent(detailedTask.progress);
+        if (!preserveTab) setProgressPercent(detailedTask.progress);
       } catch (loadError) {
         setDetailError(loadError instanceof Error ? loadError.message : "Không thể đọc chi tiết nhiệm vụ.");
       }
@@ -1095,7 +1150,7 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
       setDetailError(`Không thể tải thông tin chi tiết. ${partialErrors[0] ?? ""}`);
       setDetail({ task: resolvedTask, subtasks: [], assignments: [], progress: [], comments: [], history: [], routes: [] });
     }
-    if (partialErrors.length > 1) setDetailError(`Một số thông tin chưa tải được: ${partialErrors.slice(1).join(" ")}`);
+    if (results[0].status === "fulfilled" && partialErrors.length) setDetailError(`Một số thông tin chưa tải được: ${partialErrors.join(" ")}`);
     setDetailLoading(false);
   }, [departments, users]);
 
@@ -1140,7 +1195,7 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
       });
       return;
     }
-    if (isDepartmentLeader && !targetDepartmentId) {
+    if (isDepartmentLeader && form.assignmentMode !== "multiple" && !targetDepartmentId) {
       setNotice({
         type: "error",
         text: "Không xác định được phòng ban của bạn để giao công việc.",
@@ -1154,8 +1209,12 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
       });
       return;
     }
-    const assignmentMode = isDepartmentLeader ? "direct" : form.assignmentMode;
-    if (!form.title.trim() || !targetDepartmentId || !form.dueDate) {
+    const assignmentMode = isDepartmentLeader && form.assignmentMode !== "multiple" ? "direct" : form.assignmentMode;
+    if (assignmentMode === "multiple" && !hasPermission("TASK_ASSIGN")) {
+      setNotice({ type: "error", text: "Bạn cần quyền giao việc để giao nhiều phòng ban." });
+      return;
+    }
+    if (!form.title.trim() || !form.dueDate || (assignmentMode === "multiple" ? !form.departmentIds.length : !targetDepartmentId)) {
       setNotice({ type: "error", text: "Vui lòng nhập tiêu đề, phòng ban và hạn xử lý." });
       return;
     }
@@ -1168,7 +1227,7 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
       return;
     }
     if (
-      isDepartmentLeader &&
+      isDepartmentLeader && assignmentMode === "direct" &&
       !departmentUsers.some((person) => person.id === form.assigneeId)
     ) {
       setNotice({
@@ -1180,10 +1239,9 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
     const targetDepartment = departments.find(
       (item) => item.id === targetDepartmentId,
     );
-    if (
-      !targetDepartment ||
-      targetDepartment.organizationId !== currentOrganizationId
-    ) {
+    if (assignmentMode === "multiple"
+      ? form.departmentIds.some((id) => !currentOrganizationDepartments.some((department) => department.id === id))
+      : !targetDepartment || targetDepartment.organizationId !== currentOrganizationId) {
       setNotice({
         type: "error",
         text: "Phòng ban nhận việc phải thuộc cơ quan của tài khoản hiện tại.",
@@ -1206,6 +1264,7 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
           priority: TASK_PRIORITY_VALUES[form.priority] ?? 2,
           isImportant: form.isImportant,
           isConfidential: form.isConfidential,
+          ...(assignmentMode === "multiple" ? { departmentIds: form.departmentIds } : {}),
         }),
       });
       const createdRecord = record(unwrap(created));
@@ -1214,20 +1273,28 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
         throw new Error("API đã nhận tạo công việc nhưng không trả về mã công việc.");
       }
       createdTaskId = String(id);
-      await apiRequest<unknown>(`/tasks/${encodeURIComponent(createdTaskId)}/route`, {
-        method: "POST",
-        body: JSON.stringify({
-          routeType: assignmentMode === "direct" ? "DIRECT" : "DEPARTMENT",
-          departmentId: targetDepartmentId,
-          ...(assignmentMode === "direct"
-            ? { assigneeId: form.assigneeId }
-            : {}),
-          note: assignmentMode === "direct" ? "Giao trực tiếp cho chuyên viên." : null,
-        }),
-      });
+      if (assignmentMode !== "multiple") {
+        await apiRequest<unknown>(`/tasks/${encodeURIComponent(createdTaskId)}/route`, {
+          method: "POST",
+          body: JSON.stringify({
+            routeType: assignmentMode === "direct" ? "DIRECT" : "DEPARTMENT",
+            departmentId: targetDepartmentId,
+            ...(assignmentMode === "direct" ? { assigneeId: form.assigneeId } : {}),
+            note: assignmentMode === "direct" ? "Giao trực tiếp cho chuyên viên." : null,
+          }),
+        });
+      }
       setShowCreate(false);
       setForm(INITIAL_FORM);
-      setNotice({ type: "success", text: assignmentMode === "direct" ? "Đã tạo và giao trực tiếp công việc." : "Đã tạo công việc và chuyển đến phòng ban." });
+      const withoutLeaders = Array.isArray(createdRecord?.departmentsWithoutLeaders) ? createdRecord.departmentsWithoutLeaders : [];
+      const missingNames = withoutLeaders.map((entry) => {
+        const item = record(entry);
+        const id = text(item?.id ?? item?.departmentId ?? item?.department_id ?? entry);
+        return text(item?.name ?? item?.departmentName ?? item?.department_name) || departments.find((department) => department.id === id)?.name || id;
+      }).filter(Boolean);
+      setNotice(withoutLeaders.length
+        ? { type: "error", text: `Đã giao công việc, nhưng các phòng sau chưa có lãnh đạo đủ điều kiện nhận thông báo: ${missingNames.join(", ") || "không xác định"}.` }
+        : { type: "success", text: assignmentMode === "direct" ? "Đã tạo và giao trực tiếp công việc." : "Đã tạo công việc và chuyển đến phòng ban." });
       setActiveView("all");
       await loadTasks();
     } catch (requestError) {
@@ -1248,6 +1315,15 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
 
   const runTaskAction = async (actionName: string, path: string, payload: Record<string, unknown> | FormData, successText: string) => {
     if (!selectedTask) return false;
+    const routeAction = ["accept", "delegate", "progress", "submit-review", "review"].includes(actionName);
+    if (selectedTask.isMultiDepartment && routeAction) {
+      if (!effectiveRouteId || !detail?.routes.some((route) => text(route.id) === effectiveRouteId)) {
+        setNotice({ type: "error", text: "Không xác định được phòng ban để thực hiện thao tác." });
+        return false;
+      }
+      if (payload instanceof FormData) payload.set("routeId", effectiveRouteId);
+      else payload = { ...payload, routeId: effectiveRouteId };
+    }
     setActiveAction(actionName);
     setNotice(null);
     try {
@@ -1268,11 +1344,15 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
 
   const sendReminder = async () => {
     if (!selectedTask || activeAction) return;
+    if (selectedTask.isMultiDepartment && !effectiveRouteId) {
+      setNotice({ type: "error", text: "Không xác định được phòng ban cần nhắc việc." });
+      return;
+    }
     setActiveAction("remind");
     setNotice(null);
     try {
       const result = await apiRequest<{ sent: boolean }>(
-        `/tasks/${encodeURIComponent(selectedTask.id)}/remind`,
+        `/tasks/${encodeURIComponent(selectedTask.id)}/remind${selectedTask.isMultiDepartment ? `?routeId=${encodeURIComponent(effectiveRouteId)}` : ""}`,
         { method: "POST" },
       );
       if (!result?.sent) {
@@ -1305,10 +1385,12 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
         proposedSolution: proposedSolution.trim() || null,
       },
       "Đã cập nhật tiến độ công việc.",
-    ).then(() => {
-      setProgressContent("");
-      setDifficulties("");
-      setProposedSolution("");
+    ).then((success) => {
+      if (success) {
+        setProgressContent("");
+        setDifficulties("");
+        setProposedSolution("");
+      }
     });
   };
 
@@ -1364,7 +1446,7 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
       `/tasks/${encodeURIComponent(selectedTask.id)}/review`,
       { decision, comment: reviewComment.trim() },
       decision === "APPROVE" ? "Đã phê duyệt kết quả công việc." : "Đã từ chối công việc.",
-    ).then(() => setReviewComment(""));
+    ).then((success) => { if (success) setReviewComment(""); });
   };
 
   const deleteTask = async (task: Task) => {
@@ -1401,7 +1483,13 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
     }
   };
 
-  const filteredSpecialists = users.filter((person) => !person.departmentId || person.departmentId === (detail?.task.departmentId ?? selectedTask?.departmentId));
+  const taskRoute = detail?.task.isMultiDepartment
+    ? detail.routes.find((route) => text(route.id) === effectiveRouteId) ?? null
+    : currentTaskRoute(detail?.routes ?? []);
+  const selectedDepartmentId = text(taskRoute && read(taskRoute, "departmentId", "department_id"));
+  const filteredSpecialists = users.filter((person) => detail?.task.isMultiDepartment
+    ? person.departmentId === selectedDepartmentId
+    : !person.departmentId || person.departmentId === (detail?.task.departmentId ?? selectedTask?.departmentId));
   const activeTaskAssignments =
     detail?.assignments.filter(
       (item) => item.isActive !== false && item.is_active !== false,
@@ -1414,18 +1502,18 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
             "MAIN",
       )
     : undefined;
-  const responsibleUserId =
-    detail?.task.responsibleUserId ||
+  const responsibleUserId = detail?.task.isMultiDepartment
+    ? text(taskRoute && read(taskRoute, "responsibleUserId", "responsible_user_id"))
+    : detail?.task.responsibleUserId ||
     (currentResponsibleAssignment
       ? assignmentUserId(currentResponsibleAssignment)
       : "");
   const responsibleUserName =
-    detail?.task.responsibleUserName ||
+    (!detail?.task.isMultiDepartment ? detail?.task.responsibleUserName : "") ||
     users.find((person) => person.id === responsibleUserId)?.name ||
-    (currentResponsibleAssignment
+    (!detail?.task.isMultiDepartment && currentResponsibleAssignment
       ? assignmentUserName(currentResponsibleAssignment, users)
       : "");
-  const taskRoute = currentTaskRoute(detail?.routes ?? []);
   const detailDeadlineReminder = detail
     ? deadlineReminder(detail.task)
     : null;
@@ -1435,6 +1523,13 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
   const taskRouteStatus = text(
     taskRoute ? read(taskRoute, "routeStatus", "route_status") : "",
   ).toUpperCase();
+  const workStatus = detail?.task.isMultiDepartment
+    ? text(taskRoute && read(taskRoute, "workStatus", "work_status")).toUpperCase()
+    : detail?.task.status ?? "";
+  const routeIssuer = taskRoute && read(taskRoute, "issuedBy", "issued_by");
+  const isAssigningUser = Boolean(user?.id && (detail?.task.assignedById === String(user.id) || text(record(routeIssuer)?.id ?? routeIssuer) === String(user.id)));
+  const isIssuer = isAssigningUser || Boolean(user?.id && detail?.task.createdById === String(user.id));
+  const isResponsible = Boolean(user?.id && responsibleUserId === String(user.id));
   const selectedTaskPath = selectedTask ? `/tasks/${encodeURIComponent(selectedTask.id)}` : "";
 
   return (
@@ -1468,7 +1563,7 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
               className="inline-flex min-h-[60px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-white px-2 text-xs font-bold text-blue-800 hover:bg-blue-50 sm:gap-2 sm:px-3 xl:text-sm"
               onClick={() => {
                 setNotice(null);
-                setForm(INITIAL_FORM);
+                setForm(!canChooseAnyDepartment && !isDepartmentLeader && hasPermission("TASK_ASSIGN") ? { ...INITIAL_FORM, assignmentMode: "multiple" } : INITIAL_FORM);
                 setShowCreate(true);
               }}
             >
@@ -1522,10 +1617,10 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
           <table className="w-full min-w-[1000px] text-left text-sm">
             <thead className="text-xs uppercase tracking-wide text-slate-500"><tr className="border-b border-slate-100"><th className="py-2.5 pr-4">Công việc</th><th className="px-4 py-2.5">Người phụ trách</th><th className="px-4 py-2.5">Hạn xử lý</th><th className="px-4 py-2.5">Trạng thái</th><th className="py-2.5 pl-4 text-right">Hành động</th></tr></thead>
             <tbody className="divide-y divide-slate-100">
-              {isLoading ? <tr><td colSpan={5} className="py-8 text-center text-slate-500"><LoaderCircle className="mx-auto mb-2 h-6 w-6 animate-spin text-blue-600" />Đang tải công việc...</td></tr> : pageTasks.length ? pageTasks.map((task) => {
+              {isLoading ? <tr><td colSpan={5} className="py-8 text-center text-slate-500"><LoaderCircle className="mx-auto mb-2 h-6 w-6 animate-spin text-blue-600" />Đang tải công việc...</td></tr> : pageTasks.length ? pageTasks.map((task, index) => {
                 const reminder = deadlineReminder(task);
                 return (
-                <tr key={task.id} className="cursor-pointer hover:bg-slate-50" onClick={() => router.push(`/quan-tri/cong-viec/nhiem-vu/${encodeURIComponent(task.id)}`)}>
+                <tr key={`${task.id}-${index}`} className="cursor-pointer hover:bg-slate-50" onClick={() => router.push(`/quan-tri/cong-viec/nhiem-vu/${encodeURIComponent(task.id)}`)}>
                   <td className="md:w-[420px] md:min-w-[420px] md:max-w-[420px] py-2.5 pr-4">
                     <div className="flex items-start gap-3">
                       <div className="mt-0.5 rounded-xl bg-blue-50 p-2 text-blue-700">
@@ -1543,8 +1638,8 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
                     </div>
                   </td>
                   <td className="px-4 py-2.5 text-slate-700">
-                    {task.responsibleUserName || "Chưa phân công"}
-                    <div className="mt-1 text-xs text-slate-500">{task.departmentName || "Chưa có phòng ban"}{task.organizationName ? ` · ${task.organizationName}` : ""}</div>
+                    {task.isMultiDepartment ? "Theo từng phòng" : task.responsibleUserName || "Chưa phân công"}
+                    <div className="mt-1 text-xs text-slate-500">{task.isMultiDepartment ? "Nhiều phòng ban" : task.departmentName || "Chưa có phòng ban"}{task.organizationName ? ` · ${task.organizationName}` : ""}</div>
                   </td>
                   <td className={`px-4 py-2.5 ${isOverdue(task) ? "font-semibold text-rose-700" : "text-slate-600"}`}>
                     <div className="flex flex-col items-start gap-1">
@@ -1624,27 +1719,45 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
                   không cần liên kết văn bản.
                 </span>
               </label>
-              {canChooseAnyDepartment && (
+              {(canChooseAnyDepartment || hasPermission("TASK_ASSIGN")) && (
                 <fieldset className="rounded-2xl border border-slate-200 p-4">
                   <legend className="px-2 text-sm font-semibold text-slate-700">Hình thức giao việc</legend>
                   <div className="grid gap-3 sm:grid-cols-2">
-                    <label className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 ${form.assignmentMode === "department" ? "border-blue-300 bg-blue-50" : "border-slate-200"}`}>
+                    {canChooseAnyDepartment && <label className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 ${form.assignmentMode === "department" ? "border-blue-300 bg-blue-50" : "border-slate-200"}`}>
                       <input type="radio" name="assignmentMode" value="department" checked={form.assignmentMode === "department"} onChange={() => setForm({ ...form, assignmentMode: "department", assigneeId: "" })} />
-                      <span><span className="block text-sm font-semibold">Giao qua phòng</span><span className="mt-1 block text-xs text-slate-500">Trưởng phòng tiếp nhận và phân công chuyên viên.</span></span>
-                    </label>
-                    <label className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 ${form.assignmentMode === "direct" ? "border-blue-300 bg-blue-50" : "border-slate-200"}`}>
-                      <input type="radio" name="assignmentMode" value="direct" checked={form.assignmentMode === "direct"} onChange={() => setForm({ ...form, assignmentMode: "direct" })} />
-                      <span><span className="block text-sm font-semibold">Giao trực tiếp</span><span className="mt-1 block text-xs text-slate-500">Chọn phòng ban và chuyên viên thực hiện.</span></span>
-                    </label>
+                      <span><span className="block text-sm font-semibold">Giao 1 phòng phụ trách</span><span className="mt-1 block text-xs text-slate-500">Lãnh đạo phòng tiếp nhận và phân công chuyên viên.</span></span>
+                    </label>}
+                    {(canChooseAnyDepartment || isDepartmentLeader) && <label className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 ${(form.assignmentMode === "direct" || (isDepartmentLeader && form.assignmentMode !== "multiple")) ? "border-blue-300 bg-blue-50" : "border-slate-200"}`}>
+                      <input type="radio" name="assignmentMode" value="direct" checked={form.assignmentMode === "direct" || (isDepartmentLeader && form.assignmentMode !== "multiple")} onChange={() => setForm({ ...form, assignmentMode: "direct" })} />
+                      <span><span className="block text-sm font-semibold">Giao trực tiếp cho chuyên viên / cán bộ</span><span className="mt-1 block text-xs text-slate-500">Chọn phòng ban và chọn chuyên viên thực hiện.</span></span>
+                    </label>}
+                    {hasPermission("TASK_ASSIGN") && <label className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 ${form.assignmentMode === "multiple" ? "border-blue-300 bg-blue-50" : "border-slate-200"}`}>
+                      <input type="radio" name="assignmentMode" value="multiple" checked={form.assignmentMode === "multiple"} onChange={() => setForm({ ...form, assignmentMode: "multiple", assigneeId: "" })} />
+                      <span><span className="block text-sm font-semibold">Giao nhiều phòng</span><span className="mt-1 block text-xs text-slate-500">Công việc giao cho nhiều phòng ban, tiếp nhận và xử lý độc lập;</span></span>
+                    </label>}
                   </div>
                 </fieldset>
               )}
               <div className="grid gap-4 sm:grid-cols-2">
                 <label className="text-sm font-semibold text-slate-700">Cơ quan<input readOnly className={`${inputClass} mt-1.5 bg-slate-50`} value={currentOrganizationName || "Không xác định được cơ quan"} /></label>
-                {canChooseAnyDepartment && (
+                {canChooseAnyDepartment && form.assignmentMode !== "multiple" && (
                   <label className="text-sm font-semibold text-slate-700">Phòng ban *<select required className={`${inputClass} mt-1.5`} value={form.departmentId} onChange={(event) => setForm({ ...form, departmentId: event.target.value, assigneeId: "" })}><option value="">Chọn phòng ban</option>{currentOrganizationDepartments.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
                 )}
-                {(isDepartmentLeader ||
+                {form.assignmentMode === "multiple" && (
+                  <fieldset className="sm:col-span-2 rounded-xl border border-slate-200 p-3">
+                    <legend className="px-1 text-sm font-semibold text-slate-700">Phòng ban nhận việc *</legend>
+                    <div className="max-h-48 space-y-2 overflow-y-auto">
+                      {currentOrganizationDepartments.map((department) => (
+                        <label key={department.id} className="flex items-center gap-2 text-sm text-slate-700">
+                          <input type="checkbox" checked={form.departmentIds.includes(department.id)} onChange={(event) => setForm({ ...form, departmentIds: event.target.checked ? [...form.departmentIds, department.id] : form.departmentIds.filter((id) => id !== department.id) })} />
+                          {department.name}
+                        </label>
+                      ))}
+                      {!currentOrganizationDepartments.length && <p className="text-sm text-slate-500">Không có phòng ban đang hoạt động trong cơ quan.</p>}
+                    </div>
+                  </fieldset>
+                )}
+                {((isDepartmentLeader && form.assignmentMode !== "multiple") ||
                   (canChooseAnyDepartment && form.assignmentMode === "direct")) && (
                   <label className="text-sm font-semibold text-slate-700 sm:col-span-2">
                     Chuyên viên nhận việc *
@@ -1761,6 +1874,60 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
                 {detailError && <div className="flex gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800"><AlertCircle className="h-5 w-5 shrink-0" />{detailError}</div>}
                 <nav className="flex flex-wrap gap-2">{[{ value: "overview", label: "Tổng quan" }, { value: "progress", label: "Tiến độ" }, { value: "comments", label: "Trao đổi" }, { value: "history", label: "Lịch sử" }].map(({ value, label }) => <button key={value} type="button" onClick={() => setDetailTab(value as typeof detailTab)} className={`rounded-lg px-3 py-2 text-sm font-semibold ${detailTab === value ? "bg-blue-700 text-white" : "bg-white text-slate-600 hover:bg-slate-100"}`}>{label}</button>)}</nav>
                 {detailLoading && <div className="py-5 text-center text-sm text-slate-500"><LoaderCircle className="mx-auto mb-2 h-5 w-5 animate-spin" />Đang tải thông tin...</div>}
+                {detail.task.isMultiDepartment && (
+                  <section className={panelClass}>
+                    <h3 className="text-sm font-bold text-slate-900">Các phòng ban xử lý</h3>
+                    <p className="mt-1 text-sm text-slate-500">Tiến độ chung: {detail.task.progress}% (trung bình các phòng).</p>
+                    <div className="mt-3 grid gap-2 sm:grid-cols-3">
+                      {detail.routes.map((route) => {
+                        const id = text(route.id);
+                        const departmentId = text(read(route, "departmentId", "department_id"));
+                        const departmentName = text(route.department_name ?? route.departmentName ?? record(route.department)?.name) || departments.find((department) => department.id === departmentId)?.name || departmentId;
+                        const routeStatus = text(read(route, "routeStatus", "route_status")).toUpperCase();
+                        const routeWorkStatus = text(read(route, "workStatus", "work_status")).toUpperCase();
+                        const routeProgress = Number(read(route, "progressPercent", "progress_percent"));
+                        const routeResponsibleId = text(read(route, "responsibleUserId", "responsible_user_id"));
+                        return (
+                          <button key={id} type="button" disabled={!canChooseTaskRoute || !id || Boolean(activeAction)} aria-pressed={effectiveRouteId === id} onClick={() => {
+                            setSelectedRouteId(id);
+                            setProgressPercent(Number.isFinite(routeProgress) ? routeProgress : 0);
+                            setDelegateUserId("");
+                            setReviewFile(null);
+                            setReviewResult("");
+                            setReviewComment("");
+                            setProgressContent("");
+                            setDifficulties("");
+                            setProposedSolution("");
+                            setActionNote("");
+                            setAcceptNote("");
+                          }} className={`rounded-xl border p-3 text-left text-sm ${effectiveRouteId === id ? "border-blue-500 bg-blue-50" : "border-slate-200 bg-white"}`}>
+                            <span className="block font-semibold">{departmentName || "Phòng ban không xác định"}</span>
+                            <span className="mt-1 block text-slate-600">Trạng thái tiếp nhận: <span className="font-semibold text-blue-700">{routeStatus === "PENDING" ? "Chờ tiếp nhận" : routeStatus === "ACCEPTED" ? "Đã tiếp nhận" : routeStatus || "—"}</span></span>
+                            <span className="block text-slate-600">Trạng thái xử lý: <span className="font-semibold text-blue-700">{STATUS_LABELS[routeWorkStatus as TaskStatus] ?? (routeWorkStatus || "—")} · {Number.isFinite(routeProgress) ? routeProgress : 0}%</span></span>
+                            <span className="block text-slate-600">Phụ trách: <span className="font-semibold text-blue-700">{users.find((person) => person.id === routeResponsibleId)?.name || routeResponsibleId || "Chưa phân công"}</span></span>
+                            {text(route.result) && <span className="mt-1 block whitespace-pre-wrap text-slate-600">Kết quả: <span className="font-semibold text-slate-900">{text(route.result)}</span></span>}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {!effectiveRouteId && <p className="mt-3 text-sm text-amber-700">
+                      {canChooseTaskRoute
+                        ? "Chọn một phòng ban để thực hiện thao tác."
+                        : routeSelection.matches > 1
+                          ? "Có nhiều tuyến phù hợp; không thể tự xác định tuyến để thao tác."
+                          : routeDepartmentLeader
+                            ? "Không tìm thấy tuyến của phòng ban trực thuộc tài khoản."
+                            : "Không tìm thấy tuyến được phân công cho tài khoản."}
+                    </p>}
+                    {isIssuer && hasPermission("TASK_UPDATE") && detail.task.status !== "COMPLETED" && (
+                      <button type="button" className={`${buttonClass} mt-4`} disabled={Boolean(activeAction)} onClick={() => {
+                        if (window.confirm("Hoàn thành công việc chung? Các phòng chưa xong vẫn tiếp tục xử lý.")) {
+                          void runTaskAction("complete", `${selectedTaskPath}/complete`, {}, "Đã hoàn thành công việc chung; các phòng chưa xong vẫn tiếp tục xử lý.");
+                        }
+                      }}>Hoàn thành công việc chung</button>
+                    )}
+                  </section>
+                )}
                 {detailTab === "overview" && <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,7fr)_minmax(0,3fr)]">
                   <div className="min-w-0 space-y-4">
                   <article className={panelClass}>
@@ -1772,14 +1939,14 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
                       {[
                         ["Bắt đầu: ", displayDate(detail.task.startDate)],
                         ["Hạn xử lý: ", displayDate(detail.task.dueDate)],
-                        ["Phòng ban: ", detail.task.departmentName || "—"],
+                        ["Phòng ban: ", detail.task.isMultiDepartment ? "Nhiều phòng ban" : detail.task.departmentName || "—"],
                         [
                           "Văn bản nguồn: ", "",
                         ],
                         ["Người giao: ", detail.task.assignedByName || "—"],
                         [
                           "Người phụ trách: ",
-                          detail.task.responsibleUserName || "Chưa phân công",
+                          detail.task.isMultiDepartment ? "Theo từng phòng" : detail.task.responsibleUserName || "Chưa phân công",
                         ],
                       ].map(([label, value]) => (
                         <div key={label} className="rounded-xl bg-slate-50 p-3">
@@ -1810,8 +1977,8 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
                         </div>
                       ))}
                     </div>
-                    {taskRouteStatus === "PENDING" &&
-                      ["NEW", "ASSIGNED"].includes(detail.task.status) && (
+                    {!isAssigningUser && taskRouteStatus === "PENDING" &&
+                      (detail.task.isMultiDepartment || ["NEW", "ASSIGNED"].includes(detail.task.status)) && (
                         <div className="mt-5 border-t border-slate-200 pt-4">
                           <h4 className="text-sm font-bold text-slate-900">
                             Tiếp nhận công việc
@@ -1860,7 +2027,7 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
                           Người phụ trách hiện tại: <b>{responsibleUserName || "Chưa phân công"}</b>
                         </p>
                       </div>
-                      {detail.assignments
+                      {!detail.task.isMultiDepartment && detail.assignments
                         .filter(
                           (item) =>
                             item.isActive !== false &&
@@ -1896,15 +2063,16 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
                             </div>
                           );
                         })}
-                      {!responsibleUserId && !activeTaskAssignments.length && (
+                      {!responsibleUserId && (detail.task.isMultiDepartment || !activeTaskAssignments.length) && (
                           <p className="text-sm text-slate-500">
                             Chưa có chuyên viên được phân công.
                           </p>
                         )}
                     </div>
                     {hasPermission("TASK_ASSIGN") &&
-                      taskRouteType === "DEPARTMENT" &&
-                      ["ASSIGNED", "IN_PROGRESS"].includes(detail.task.status) && (
+                      (detail.task.isMultiDepartment
+                        ? Boolean(taskRoute) && taskRouteStatus === "ACCEPTED" && ["ASSIGNED", "IN_PROGRESS"].includes(workStatus)
+                        : taskRouteType === "DEPARTMENT" && ["ASSIGNED", "IN_PROGRESS"].includes(detail.task.status)) && (
                       <div className="mt-5 border-t border-slate-200 pt-4">
                         <h4 className="text-sm font-bold text-slate-900">
                           Phân công chuyên viên
@@ -1970,7 +2138,7 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
                         </ul>
                       </div>
                     )}
-                    {hasPermission("TASK_SEND_NOTI") && (
+                    {hasPermission("TASK_SEND_NOTI") && (!detail.task.isMultiDepartment || Boolean(taskRoute && responsibleUserId)) && (
                       <div className="group relative mt-4 w-full">
                         <span
                           id="task-reminder-tooltip"
@@ -1997,13 +2165,13 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
                     )}
                   </article>
                   <div className="grid gap-4">
-                    {detail.task.status === "PENDING_REVIEW" && <div className="rounded-2xl border border-violet-200 bg-violet-50 p-4 text-sm leading-5 text-violet-800">Công việc đang chờ lãnh đạo xem xét.</div>}
+                    {workStatus === "PENDING_REVIEW" && <div className="rounded-2xl border border-violet-200 bg-violet-50 p-4 text-sm leading-5 text-violet-800">Công việc đang chờ lãnh đạo xem xét.</div>}
                   </div>
                   </div>
                 </div>}
                 {detailTab === "progress" && <div className="space-y-4">
                   <div className="grid items-start gap-4 lg:grid-cols-[7fr_3fr]">
-                    {hasPermission("TASK_UPDATE_PROGRESS") && ["ASSIGNED", "IN_PROGRESS"].includes(detail.task.status) && <form onSubmit={submitProgress} className={`${panelClass} space-y-3`}><h3 className="text-sm font-bold text-slate-900">Cập nhật tiến độ</h3><label className="block text-sm font-medium text-slate-700">Tỉ lệ hoàn thành: {progressPercent}%<input className="mt-2 w-full accent-blue-700" type="range" min="0" step={10} max="100" value={progressPercent} onChange={(event) => setProgressPercent(Number(event.target.value))} /></label><label className="block text-sm font-medium text-slate-700">Nội dung thực hiện *<textarea required className={`${inputClass} mt-1.5 min-h-20`} value={progressContent} onChange={(event) => setProgressContent(event.target.value)} /></label><label className="block text-sm font-medium text-slate-700">Khó khăn<textarea className={`${inputClass} mt-1.5 min-h-16`} value={difficulties} onChange={(event) => setDifficulties(event.target.value)} /></label><label className="block text-sm font-medium text-slate-700">Giải pháp đề xuất<textarea className={`${inputClass} mt-1.5 min-h-16`} value={proposedSolution} onChange={(event) => setProposedSolution(event.target.value)} /></label><button className={buttonClass} disabled={Boolean(activeAction)}>{activeAction === "progress" && <LoaderCircle className="h-4 w-4 animate-spin" />}Lưu cập nhật</button></form>}
+                    {hasPermission("TASK_UPDATE_PROGRESS") && ["ASSIGNED", "IN_PROGRESS"].includes(workStatus) && (!detail.task.isMultiDepartment || isResponsible || isIssuer) && <form onSubmit={submitProgress} className={`${panelClass} space-y-3`}><h3 className="text-sm font-bold text-slate-900">Cập nhật tiến độ</h3><label className="block text-sm font-medium text-slate-700">Tỉ lệ hoàn thành: {progressPercent}%<input className="mt-2 w-full accent-blue-700" type="range" min="0" step={detail.task.isMultiDepartment ? 1 : 10} max="100" value={progressPercent} onChange={(event) => setProgressPercent(Number(event.target.value))} /></label><label className="block text-sm font-medium text-slate-700">Nội dung thực hiện *<textarea required className={`${inputClass} mt-1.5 min-h-20`} value={progressContent} onChange={(event) => setProgressContent(event.target.value)} /></label><label className="block text-sm font-medium text-slate-700">Khó khăn<textarea className={`${inputClass} mt-1.5 min-h-16`} value={difficulties} onChange={(event) => setDifficulties(event.target.value)} /></label><label className="block text-sm font-medium text-slate-700">Giải pháp đề xuất<textarea className={`${inputClass} mt-1.5 min-h-16`} value={proposedSolution} onChange={(event) => setProposedSolution(event.target.value)} /></label><button className={buttonClass} disabled={Boolean(activeAction)}>{activeAction === "progress" && <LoaderCircle className="h-4 w-4 animate-spin" />}Lưu cập nhật</button></form>}
                     <TimelineList
                       items={sortTimelineItems([
                         ...detail.progress,
@@ -2027,6 +2195,11 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
                                 <span className="flex min-w-0 items-center gap-2 text-sm text-slate-700">
                                   <FileText className="h-4 w-4 shrink-0 text-blue-600" />
                                   <span className="truncate">{file.name}</span>
+                                  {detail.task.isMultiDepartment && <span className="text-xs text-slate-500">{(() => {
+                                    const route = detail.routes.find((item) => text(item.id) === file.routeId);
+                                    const departmentId = text(route && read(route, "departmentId", "department_id"));
+                                    return departments.find((department) => department.id === departmentId)?.name || departmentId || "Không xác định phòng";
+                                  })()}</span>}
                                   {file.size !== null && (
                                     <span className="shrink-0 text-xs text-slate-500">
                                       {(file.size / 1024 / 1024).toFixed(2)} MB
@@ -2063,7 +2236,7 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
                       )}
                     </TimelineList>
                   </div>
-                  {hasPermission("TASK_APPROVE") && detail.task.status === "PENDING_REVIEW" && (
+                  {(detail.task.isMultiDepartment || hasPermission("TASK_APPROVE")) && workStatus === "PENDING_REVIEW" && (
                     <article className={`${panelClass} space-y-3`}>
                       <h3 className="text-sm font-bold text-slate-900">Phê duyệt kết quả</h3>
                       <textarea
@@ -2094,7 +2267,7 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
                       </div>
                     </article>
                   )}
-                  {hasPermission("TASK_SUBMIT") && (detail.task.status === "IN_PROGRESS" || detail.task.status === "ASSIGNED") && (
+                  {hasPermission("TASK_SUBMIT") && ["IN_PROGRESS", "ASSIGNED"].includes(workStatus) && (!detail.task.isMultiDepartment || isResponsible) && (
                     <form onSubmit={submitReviewResult} className={`${panelClass} space-y-3`}>
                       <h3 className="text-sm font-bold text-slate-900">Trình kết quả</h3>
                       <textarea

@@ -19,6 +19,8 @@ export type AuthUser = {
   jobTitle: string | null;
   avatarUrl: string | null;
   organization: string | null;
+  departmentId?: string | number | null;
+  department_id?: string | number | null;
   department:
     | string
     | {

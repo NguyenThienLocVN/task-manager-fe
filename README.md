@@ -49,6 +49,27 @@ endpoints under `/tasks` (including `GET /tasks/workflow/my-inbox`). Task
 statuses are `NEW`, `ASSIGNED`, `IN_PROGRESS`, `PENDING_REVIEW`, `COMPLETED`,
 and `CANCELLED`.
 
+Shared tasks can be created with `departmentIds` when the user has both
+`TASK_CREATE` and `TASK_ASSIGN`. The backend must have the multi-department
+task migration applied before this feature is deployed. The API creates the
+routes and sends deduplicated internal notifications; it does not send email
+on assignment. The workspace warns when a department has no eligible leader.
+
+For shared tasks, the workspace loads the routes when the task is opened,
+including from a notification. Organization leaders can select a route;
+department leaders are automatically assigned the route matching their
+account's department ID. Other users cannot switch routes and are automatically
+assigned a route only when exactly one lists them as responsible. If no unique
+route can be determined, the workspace displays a warning. The backend remains
+responsible for authorizing every action. Acceptance status and work status are displayed
+separately. Results and files belong to their respective routes. The issuer
+can complete the shared task independently of the routes, so its average
+progress may remain below 100% and unfinished routes can still be processed.
+Legacy tasks retain their existing workflow without `routeId`.
+
+The route-selection tests can be run with Node.js 22.18 or newer:
+`node --test tests/task-route-selection.test.mjs`.
+
 ## System guide
 
 The guide page embeds a YouTube video and previews the PDF guide in `public`.
