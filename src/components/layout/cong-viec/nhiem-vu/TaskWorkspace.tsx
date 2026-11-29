@@ -1,7 +1,7 @@
 "use client";
 
 import { FormEvent, type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
-import { AlertCircle, AlertTriangle, ArrowLeft, ArrowRight, Check, CheckCircle2, ClipboardList, Clock3, FileText, Inbox, LoaderCircle, MailWarning, MessageSquare, Plus, Search, ShieldAlert, Trash2, Upload, UserRound, UsersRound, X } from "lucide-react";
+import { AlertCircle, AlertTriangle, ArrowLeft, ArrowRight, Check, CheckCircle2, ClipboardList, Clock3, Download, FileText, Inbox, LoaderCircle, MailWarning, MessageSquare, Plus, Search, ShieldAlert, Trash2, Upload, UserRound, UsersRound, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { filterTasksByScope, getTaskScope } from "@/lib/auth/task-scope";
@@ -9,6 +9,8 @@ import { apiRequest } from "@/lib/auth/api";
 import { selectTaskRoute } from "@/lib/task-route-selection";
 import { canSendTaskReminder } from "@/lib/task-reminder";
 import { departmentAssignment, departmentRoleLabel } from "@/lib/task-departments";
+import { loadIncomingDocumentItems } from "@/lib/document-page";
+import { TASK_FILE_ACCEPT, taskCreateBody, taskFileError } from "@/lib/task-source";
 import FilePreviewModal, { type PreviewFile } from "@/components/common/FilePreviewModal";
 
 type TaskStatus =
@@ -24,6 +26,7 @@ type Task = {
   title: string;
   description: string;
   documentId: string;
+  sourceFile: { name: string } | null;
   organizationId: string;
   departmentId: string;
   departmentName: string;
@@ -172,27 +175,6 @@ function resultFileHref(url: string): string {
   return `/api/${path.replace(/^\/+/, "")}`;
 }
 
-const RESULT_FILE_MAX_SIZE = 25 * 1024 * 1024;
-const RESULT_FILE_MIME_TYPES: Record<string, string> = {
-  pdf: "application/pdf",
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  doc: "application/msword",
-  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  xls: "application/vnd.ms-excel",
-  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-};
-const RESULT_FILE_ACCEPT = [
-  ...Object.keys(RESULT_FILE_MIME_TYPES).map((extension) => `.${extension}`),
-  ...new Set(Object.values(RESULT_FILE_MIME_TYPES)),
-].join(",");
-
-function isSupportedResultFile(file: File): boolean {
-  const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
-  return Object.hasOwn(RESULT_FILE_MIME_TYPES, extension);
-}
-
 function read(value: Record<string, unknown>, camel: string, snake: string): unknown {
   return value[camel] ?? value[snake];
 }
@@ -230,6 +212,7 @@ function normalizeTask(value: unknown): Task {
   );
   const assignedByValue = read(item, "assignedBy", "assigned_by");
   const createdByValue = read(item, "createdBy", "created_by");
+  const sourceFile = record(read(item, "sourceFile", "source_file"));
   const status = text(item.status).toUpperCase() as TaskStatus;
   const progress = Number(read(item, "progressPercent", "progress_percent"));
   return {
@@ -238,6 +221,11 @@ function normalizeTask(value: unknown): Task {
     title: text(item.title) || "Nhiệm vụ không có tiêu đề",
     description: text(item.description),
     documentId: text(read(item, "documentId", "document_id")),
+    sourceFile: sourceFile ? {
+      name: text(sourceFile.fileName ?? sourceFile.file_name ?? sourceFile.originalFileName ??
+        sourceFile.original_file_name ?? sourceFile.originalName ?? sourceFile.original_name ??
+        sourceFile.filename ?? sourceFile.name) || "Tệp văn bản nguồn",
+    } : null,
     organizationId: text(read(item, "organizationId", "organization_id") ?? organization?.id),
     departmentId: text(read(item, "departmentId", "department_id") ?? department?.id),
     departmentName: text(department?.name ?? item.departmentName ?? item.department_name),
@@ -312,7 +300,9 @@ function normalizeOption(value: unknown, kind: "user" | "department" | "organiza
   if (typeof name !== "string" || !name) return null;
   return {
     id: String(item.id),
-    name,
+    name: kind === "document" && text(item.documentNo ?? item.document_no)
+      ? `${text(item.documentNo ?? item.document_no)} · ${name}`
+      : name,
     departmentId: text(read(item, "departmentId", "department_id") ?? department?.id),
     organizationId: text(read(item, "organizationId", "organization_id") ?? organization?.id),
     isActive: item.isActive !== false && item.is_active !== false,
@@ -822,9 +812,13 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
   const [deletingTaskId, setDeletingTaskId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [optionsError, setOptionsError] = useState<string | null>(null);
+  const [documentOptionsError, setDocumentOptionsError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [form, setForm] = useState<TaskForm>(INITIAL_FORM);
+  const [sourceMode, setSourceMode] = useState<"document" | "upload">("document");
+  const [sourceFile, setSourceFile] = useState<File | null>(null);
+  const [sourceFileError, setSourceFileError] = useState("");
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
   const [detail, setDetail] = useState<DetailData | null>(null);
   const [previewFile, setPreviewFile] = useState<PreviewFile | null>(null);
@@ -885,11 +879,12 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
   const loadOptions = useCallback(async () => {
     setIsLoadingOptions(true);
     setOptionsError(null);
+    setDocumentOptionsError(null);
     const [userResult, departmentResult, organizationResult, documentResult] = await Promise.allSettled([
       apiRequest<unknown>("/users"),
       apiRequest<unknown>("/departments"),
       apiRequest<unknown>("/organizations"),
-      apiRequest<unknown>("/documents"),
+      loadIncomingDocumentItems((page, limit) => apiRequest<unknown>(`/documents/inbox?page=${page}&limit=${limit}`)),
     ]);
     const failures: string[] = [];
     const applyOptions = (
@@ -913,7 +908,10 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
     applyOptions(userResult, "người dùng", "user", setUsers);
     applyOptions(departmentResult, "phòng ban", "department", setDepartments);
     applyOptions(organizationResult, "cơ quan", "organization", setOrganizations);
-    applyOptions(documentResult, "văn bản", "document", setDocuments);
+    applyOptions(documentResult, "văn bản đến", "document", setDocuments);
+    if (documentResult.status === "rejected") {
+      setDocumentOptionsError(documentResult.reason instanceof Error ? documentResult.reason.message : "Không tải được văn bản đến.");
+    }
     if (failures.length) setOptionsError(failures.join(" "));
     setIsLoadingOptions(false);
   }, []);
@@ -1191,6 +1189,7 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
 
   const submitTask = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (sourceFileError) return;
     if (!hasPermission("TASK_CREATE")) {
       setShowCreate(false);
       setNotice({
@@ -1265,7 +1264,7 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
     try {
       const created = await apiRequest<unknown>("/tasks", {
         method: "POST",
-        body: JSON.stringify({
+        body: taskCreateBody({
           title: form.title.trim(),
           description: form.description.trim(),
           documentId: form.documentId || null,
@@ -1276,7 +1275,7 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
           isImportant: form.isImportant,
           isConfidential: form.isConfidential,
           ...sharedAssignment,
-        }),
+        }, sourceFile),
       });
       const createdRecord = record(unwrap(created));
       const id = createdRecord?.id;
@@ -1297,6 +1296,9 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
       }
       setShowCreate(false);
       setForm(INITIAL_FORM);
+      setSourceMode("document");
+      setSourceFile(null);
+      setSourceFileError("");
       const withoutLeaders = Array.isArray(createdRecord?.departmentsWithoutLeaders) ? createdRecord.departmentsWithoutLeaders : [];
       const missingNames = withoutLeaders.map((entry) => {
         const item = record(entry);
@@ -1411,17 +1413,35 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
     void runTaskAction("comment", `/tasks/${encodeURIComponent(selectedTask.id)}/comments`, { content: comment.trim() }, "Đã gửi trao đổi.").then(() => setComment(""));
   };
 
+  const selectSourceFile = (file: File | null) => {
+    setSourceFile(null);
+    if (!file) {
+      setSourceFileError("");
+      return;
+    }
+    const fileError = taskFileError(file);
+    if (fileError === "type") {
+      setSourceFileError("Tệp nguồn phải có định dạng PDF, PNG, JPG, DOC, DOCX, XLS hoặc XLSX.");
+    } else if (fileError === "size") {
+      setSourceFileError("Tệp nguồn không được vượt quá 25 MB.");
+    } else {
+      setSourceFileError("");
+      setSourceFile(file);
+    }
+  };
+
   const selectReviewFile = (file: File | null) => {
     if (!file) {
       setReviewFile(null);
       return;
     }
-    if (!isSupportedResultFile(file)) {
+    const fileError = taskFileError(file);
+    if (fileError === "type") {
       setReviewFile(null);
       setNotice({ type: "error", text: "Tệp kết quả phải có định dạng PDF, PNG, JPG, DOC, DOCX, XLS hoặc XLSX." });
       return;
     }
-    if (file.size > RESULT_FILE_MAX_SIZE) {
+    if (fileError === "size") {
       setReviewFile(null);
       setNotice({ type: "error", text: "Tệp kết quả không được vượt quá 25 MB." });
       return;
@@ -1577,6 +1597,9 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
               onClick={() => {
                 setNotice(null);
                 setForm(!canChooseAnyDepartment && !isDepartmentLeader && hasPermission("TASK_ASSIGN") ? { ...INITIAL_FORM, assignmentMode: "multiple" } : INITIAL_FORM);
+                setSourceMode("document");
+                setSourceFile(null);
+                setSourceFileError("");
                 setShowCreate(true);
               }}
             >
@@ -1710,28 +1733,63 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
             <form className="space-y-4" onSubmit={submitTask}>
               <label className="block text-sm font-semibold text-slate-700">Tiêu đề công việc *<input required className={`${inputClass} mt-1.5`} value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} maxLength={250} /></label>
               <label className="block text-sm font-semibold text-slate-700">Mô tả<textarea className={`${inputClass} mt-1.5 min-h-24`} value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></label>
-              <label className="block text-sm font-semibold text-slate-700">
-                Văn bản nguồn
-                <select
-                  className={`${inputClass} mt-1.5`}
-                  value={form.documentId}
-                  onChange={(event) =>
-                    setForm({ ...form, documentId: event.target.value })
-                  }
-                >
-                  <option value="">Không liên kết văn bản</option>
-                  {documents.map((document) => (
-                    <option key={document.id} value={document.id}>
-                      {document.name}
-                    </option>
-                  ))}
-                </select>
-                <span className="mt-1 block text-xs font-normal text-slate-500">
-                  Chọn văn bản nguồn để công việc hiển thị trong văn bản đi của
-                  người giao và văn bản đến của người nhận. Công việc độc lập
-                  không cần liên kết văn bản.
-                </span>
-              </label>
+              <fieldset className="rounded-2xl border border-slate-200 p-4">
+                <legend className="px-2 text-sm font-semibold text-slate-700">Văn bản nguồn (không bắt buộc)</legend>
+                <div className="flex flex-wrap gap-4 text-sm text-slate-700">
+                  <label className="flex items-center gap-2">
+                    <input type="radio" name="sourceMode" checked={sourceMode === "document"} onChange={() => {
+                      setSourceMode("document");
+                      setSourceFile(null);
+                      setSourceFileError("");
+                    }} />
+                    Chọn văn bản đến
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <input type="radio" name="sourceMode" checked={sourceMode === "upload"} onChange={() => {
+                      setSourceMode("upload");
+                      setForm((current) => ({ ...current, documentId: "" }));
+                    }} />
+                    Tải tệp lên
+                  </label>
+                </div>
+                {sourceMode === "document" ? (
+                  <>
+                    <select
+                      className={`${inputClass} mt-3`}
+                      aria-label="Chọn văn bản đến"
+                      value={form.documentId}
+                      onChange={(event) => setForm({ ...form, documentId: event.target.value })}
+                    >
+                      <option value="">Không liên kết văn bản</option>
+                      {documents.map((document) => (
+                        <option key={document.id} value={document.id}>{document.name}</option>
+                      ))}
+                    </select>
+                    {documentOptionsError && (
+                      <p role="alert" className="mt-2 text-sm text-rose-700">
+                        Không thể tải văn bản đến: {documentOptionsError}{" "}
+                        <button type="button" className="font-semibold underline" disabled={isLoadingOptions} onClick={() => void loadOptions()}>Thử lại</button>
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <div className="mt-3">
+                    <div className="flex items-center gap-2">
+                      <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 py-3 text-sm text-slate-700">
+                        <Upload className="h-4 w-4 shrink-0 text-blue-700" />
+                        <span className="min-w-0 flex-1 truncate">{sourceFile?.name ?? "Chọn tệp văn bản nguồn"}</span>
+                        <input type="file" className="sr-only" accept={TASK_FILE_ACCEPT} aria-label="Tệp văn bản nguồn" onChange={(event) => {
+                          selectSourceFile(event.target.files?.[0] ?? null);
+                          event.currentTarget.value = "";
+                        }} />
+                      </label>
+                      {(sourceFile || sourceFileError) && <button type="button" className="shrink-0 whitespace-nowrap text-xs font-semibold text-rose-700 hover:underline" onClick={() => selectSourceFile(null)}>Bỏ chọn tệp</button>}
+                    </div>
+                    {sourceFileError && <p role="alert" className="mt-2 text-sm text-rose-700">{sourceFileError}</p>}
+                    <p className="mt-2 text-xs text-slate-500">PDF, PNG, JPG, DOC, DOCX, XLS hoặc XLSX; tối đa 25 MB. Tệp được lưu riêng cho công việc.</p>
+                  </div>
+                )}
+              </fieldset>
               {(canChooseAnyDepartment || hasPermission("TASK_ASSIGN")) && (
                 <fieldset className="rounded-2xl border border-slate-200 p-4">
                   <legend className="px-2 text-sm font-semibold text-slate-700">Hình thức giao việc</legend>
@@ -2019,6 +2077,19 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
                               Xem file
                             </button>
                           )}
+                          {label === "Văn bản nguồn: " && detail.task.sourceFile && (
+                            <div className="mt-2 flex flex-wrap gap-3">
+                              <button type="button" onClick={() => setPreviewFile({
+                                path: `/api/tasks/${encodeURIComponent(detail.task.id)}/source-file`,
+                                name: detail.task.sourceFile?.name,
+                              })} className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:underline">
+                                <FileText className="h-3.5 w-3.5" /> Xem file
+                              </button>
+                              <a href={`/api/tasks/${encodeURIComponent(detail.task.id)}/source-file`} download className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:underline">
+                                <Download className="h-3.5 w-3.5" /> Tải xuống
+                              </a>
+                            </div>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -2256,8 +2327,7 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
                                 </span>
                                 {file.downloadUrl && resultFileHref(file.downloadUrl) && (
                                   <span className="flex items-center gap-3">
-                                    {!/\.(doc|xls)$/i.test(file.name) && (
-                                      <button
+                                    <button
                                         type="button"
                                         onClick={() => setPreviewFile({
                                           path: resultFileHref(file.downloadUrl),
@@ -2266,8 +2336,7 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
                                         className="inline-flex items-center gap-1 text-xs font-semibold text-blue-700 hover:underline"
                                       >
                                         Xem file <FileText className="h-3.5 w-3.5" />
-                                      </button>
-                                    )}
+                                    </button>
                                     <a
                                       href={resultFileHref(file.downloadUrl)}
                                       download
@@ -2334,7 +2403,7 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
                           <input
                             type="file"
                             className="sr-only"
-                            accept={RESULT_FILE_ACCEPT}
+                            accept={TASK_FILE_ACCEPT}
                             aria-label="Tệp kết quả PDF, ảnh, Word hoặc Excel"
                             onChange={(event) => {
                               selectReviewFile(event.target.files?.[0] ?? null)

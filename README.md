@@ -59,6 +59,13 @@ task migration applied before this feature is deployed. The API creates the
 routes and sends deduplicated internal notifications; it does not send email
 on assignment. The workspace warns when a department has no eligible leader.
 
+When creating a task, users may link an incoming document or upload one source
+file, or leave the source empty. Source uploads use the task multipart API and
+do not create incoming documents. The backend must apply the task source-file
+migration (and grant its database role the documented table permissions).
+Uploaded sources can be downloaded from task details and are separate from
+result files; the backend validates file signatures and Office archives.
+
 For shared tasks, the workspace loads the routes when the task is opened,
 including from a notification. Organization leaders can select a route;
 department leaders are automatically assigned the route matching their
@@ -76,7 +83,7 @@ leaders, organization leaders, or the task's assigning user. A shared task
 requires a selected route with a responsible user before a reminder can be sent.
 
 The task workflow tests can be run with Node.js 22.18 or newer:
-`node --test tests/task-route-selection.test.mjs tests/task-departments.test.mjs tests/task-reminder.test.mjs`.
+`node --test tests/task-route-selection.test.mjs tests/task-departments.test.mjs tests/task-reminder.test.mjs tests/task-source.test.mjs`.
 
 ## System guide
 
@@ -102,11 +109,12 @@ controls alone cannot prevent other users from modifying updates.
 
 Document and task-result previews are loaded through the authenticated API
 proxy and rendered locally in the browser; file contents are not sent to an
-external viewer. PDF, PNG, JPEG, DOCX and XLSX are supported. Word formatting
-may differ from the original, and Excel previews show up to 500 rows and 100
-columns per sheet. Excel previews apply cell font colors, solid fills and
-borders; other Excel formatting may differ from the original. Legacy DOC/XLS
-files and other formats must be downloaded or converted before previewing.
+external viewer. PDF, PNG, JPEG, DOC, DOCX, XLS and XLSX are supported.
+Word formatting may differ from the original. Excel previews show up to 500 rows
+and 100 columns per sheet. XLSX previews apply cell font colors, solid fills and
+borders; XLS previews show cell values without styling, merged cells or charts.
+XLS preview supports BIFF8 (Excel 97–2003), not older or encrypted workbooks.
+Download the original if a file cannot be previewed or to see its full formatting.
 
 You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
 

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Download, LoaderCircle, X } from "lucide-react";
 import { apiFetch } from "@/lib/auth/api";
 import { excelCellStyle, readExcelTheme } from "./excelPreviewStyles";
+import { MAX_COLUMNS, MAX_ROWS, type LegacyPreview } from "@/lib/legacy-office-preview";
 
 export type PreviewFile = { path: string; name?: string; filename?: string };
 
@@ -17,11 +18,8 @@ type Preview =
   | { type: "loading" }
   | { type: "file"; url: string }
   | { type: "word"; html: string; warnings: string[] }
-  | { type: "excel"; sheets: Sheet[] }
+  | { type: "excel"; sheets: Sheet[]; legacy?: boolean }
   | { type: "error"; message: string };
-
-const MAX_ROWS = 500;
-const MAX_COLUMNS = 100;
 
 function responseFilename(disposition: string | null): string {
   const encoded = disposition?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
@@ -66,6 +64,9 @@ export default function FilePreviewModal({
     const controller = new AbortController();
     let active = true;
     let objectUrl = "";
+    let worker: Worker | undefined;
+    let workerTimeout: ReturnType<typeof setTimeout> | undefined;
+    let cancelWorker: (() => void) | undefined;
 
     async function load() {
       try {
@@ -94,12 +95,49 @@ export default function FilePreviewModal({
           [137, 80, 78, 71, 13, 10, 26, 10].every((byte, index) => signature[index] === byte);
         const isJpeg = signature.length >= 3 &&
           signature[0] === 0xff && signature[1] === 0xd8 && signature[2] === 0xff;
+        const isOle = signature.length >= 8 &&
+          [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1].every((byte, index) => signature[index] === byte);
 
         if (isPdf || isPng || isJpeg) {
           if (!active) return;
           const previewMime = isPdf ? "application/pdf" : isPng ? "image/png" : "image/jpeg";
           objectUrl = URL.createObjectURL(new Blob([blob], { type: previewMime }));
           setPreview({ type: "file", url: objectUrl });
+          return;
+        }
+
+        const legacyKind = extension === "doc" || (extension !== "docx" && mime === "application/msword")
+          ? "doc"
+          : extension === "xls" || (extension !== "xlsx" && mime === "application/vnd.ms-excel")
+            ? "xls"
+            : null;
+        if (legacyKind) {
+          if (!isOle) throw new Error("Tệp DOC/XLS không hợp lệ. Hãy tải xuống để kiểm tra.");
+          const data = await blob.arrayBuffer();
+          if (!active) return;
+          const previewWorker = new Worker(new URL("../../lib/legacy-office-preview.worker.ts", import.meta.url));
+          worker = previewWorker;
+          const result = await new Promise<LegacyPreview>((resolve, reject) => {
+            workerTimeout = setTimeout(() => reject(new Error("Xem tệp mất quá nhiều thời gian. Hãy tải xuống để xem.")), 30000);
+            cancelWorker = () => reject(new Error("Đã hủy xem tệp."));
+            previewWorker.onmessage = (event: MessageEvent<{ preview?: LegacyPreview; error?: boolean }>) => {
+              if (event.data.preview) resolve(event.data.preview);
+              else reject(new Error("Không thể xem tệp DOC/XLS bị lỗi, mã hóa hoặc có định dạng không được hỗ trợ. Hãy tải xuống để xem."));
+            };
+            previewWorker.onerror = () => reject(new Error("Không thể xử lý tệp DOC/XLS. Hãy tải xuống để xem."));
+            previewWorker.postMessage({ data, kind: legacyKind }, [data]);
+          }).finally(() => {
+            clearTimeout(workerTimeout);
+            previewWorker.terminate();
+            worker = undefined;
+            cancelWorker = undefined;
+          });
+          if (!active) return;
+          if (result.type === "word") {
+            const { default: DOMPurify } = await import("dompurify");
+            result.html = DOMPurify.sanitize(result.html, { FORBID_ATTR: ["href"] });
+          }
+          if (active) setPreview(result);
           return;
         }
 
@@ -171,6 +209,9 @@ export default function FilePreviewModal({
     return () => {
       active = false;
       controller.abort();
+      clearTimeout(workerTimeout);
+      cancelWorker?.();
+      worker?.terminate();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [file, publicFile]);
@@ -192,6 +233,7 @@ export default function FilePreviewModal({
           <div className="flex items-center gap-2">
             <a href={file.path} download className="inline-flex items-center gap-1 text-sm font-semibold text-blue-700 hover:underline">
               <Download className="h-4 w-4" />
+              Tải xuống
             </a>
             <button ref={closeButton} type="button" onClick={onClose} aria-label="Đóng xem file" className="rounded-lg p-2 text-slate-600 hover:bg-slate-100">
               <X className="h-5 w-5" />
@@ -224,7 +266,9 @@ export default function FilePreviewModal({
           {preview.type === "excel" && (
             <div className="p-4">
               {preview.sheets.length === 0 ? (
-                <p className="text-sm text-slate-500">Tệp Excel không có trang tính.</p>
+                <p className="text-sm text-slate-500">{preview.legacy
+                  ? "Không tìm thấy trang tính. Tệp XLS có thể bị lỗi, mã hóa hoặc không được hỗ trợ; hãy tải xuống để kiểm tra."
+                  : "Tệp Excel không có trang tính."}</p>
               ) : (
                 <>
                   <label className="text-sm font-semibold text-slate-700">
@@ -233,13 +277,14 @@ export default function FilePreviewModal({
                       {preview.sheets.map((item, index) => <option key={index} value={index}>{item.name}</option>)}
                     </select>
                   </label>
+                  {preview.legacy && <p className="mt-2 text-xs text-amber-700">Tệp XLS không được hỗ trợ nên hiển thị không đúng định dạng gốc. Vui lòng tải xuống để xem đầy đủ.</p>}
                   {sheet?.truncated && <p className="mt-2 text-xs text-amber-700">Chỉ hiển thị {MAX_ROWS} dòng và {MAX_COLUMNS} cột đầu tiên; tải xuống để xem toàn bộ.</p>}
                   <div className="mt-3 overflow-auto">
                     <table className="border-collapse bg-white text-sm text-black">
                       <tbody>
                         {sheet?.rows.map((row, rowIndex) => (
                           <tr key={rowIndex}>
-                            {row.map((cell, columnIndex) => <td key={columnIndex} style={cell.style} className="min-w-24 whitespace-pre-wrap px-2 py-1">{cell.text}</td>)}
+                            {row.map((cell, columnIndex) => <td key={columnIndex} style={cell.style} className={`min-w-24 whitespace-pre-wrap px-2 py-1 ${preview.legacy ? "border border-slate-200" : ""}`}>{cell.text}</td>)}
                           </tr>
                         ))}
                       </tbody>

@@ -25,6 +25,7 @@ import {
 import { useAuth } from "@/context/AuthContext";
 import { apiRequest } from "@/lib/auth/api";
 import { filterTasksByScope, getTaskScope } from "@/lib/auth/task-scope";
+import { normalizeDocumentPage } from "@/lib/document-page";
 import FilePreviewModal, { type PreviewFile } from "@/components/common/FilePreviewModal";
 
 type DocumentStatus =
@@ -231,73 +232,6 @@ function readList(value: unknown, label: string): unknown[] {
   const record = asRecord(unwrapped);
   if (record && Array.isArray(record.items)) return record.items;
   throw new Error(`API không trả về danh sách ${label} hợp lệ.`);
-}
-
-type DocumentPage = {
-  items: unknown[];
-  hasItems: boolean;
-  total: number;
-  hasTotal: boolean;
-  page: number;
-  pageSize: number;
-};
-
-function numericValue(value: unknown, fallback: number): number {
-  const result = Number(value);
-  return Number.isFinite(result) && result >= 0 ? result : fallback;
-}
-
-function normalizeDocumentPage(
-  value: unknown,
-  requestedPage: number,
-  requestedPageSize: number,
-): DocumentPage {
-  const root = asRecord(value);
-  const payload = unwrap(value);
-  const data = asRecord(payload);
-  const metadata = asRecord(data?.meta ?? root?.meta ?? data?.pagination ?? root?.pagination);
-  const items = Array.isArray(payload)
-    ? payload
-    : Array.isArray(data?.items)
-      ? data.items
-      : Array.isArray(data?.results)
-        ? data.results
-        : Array.isArray(data?.data)
-          ? data.data
-          : Array.isArray(root?.items)
-            ? root.items
-            : Array.isArray(root?.results)
-              ? root.results
-              : [];
-  const hasItems =
-    Array.isArray(payload) ||
-    Array.isArray(data?.items) ||
-    Array.isArray(data?.results) ||
-    Array.isArray(data?.data) ||
-    Array.isArray(root?.items) ||
-    Array.isArray(root?.results);
-  const page = numericValue(
-    data?.page ?? data?.currentPage ?? data?.current_page ??
-      metadata?.page ?? metadata?.currentPage ?? metadata?.current_page ??
-      root?.page ?? root?.currentPage ?? root?.current_page,
-    requestedPage,
-  );
-  const pageSize = numericValue(
-    data?.limit ?? data?.pageSize ?? data?.page_size ?? data?.perPage ??
-      metadata?.limit ?? metadata?.pageSize ?? metadata?.page_size ??
-      metadata?.perPage ?? root?.limit ?? root?.pageSize ?? root?.page_size ??
-      root?.perPage,
-    requestedPageSize,
-  );
-  const rawTotal =
-    data?.total ?? data?.totalCount ?? data?.total_count ?? data?.totalItems ??
-    data?.total_items ?? data?.count ?? metadata?.total ??
-    metadata?.totalCount ?? metadata?.total_count ?? metadata?.totalItems ??
-    metadata?.total_items ?? root?.total ?? root?.totalCount ??
-    root?.total_count ?? root?.totalItems ?? root?.total_items ?? root?.count;
-  const hasTotal = rawTotal !== undefined && rawTotal !== null;
-  const total = numericValue(rawTotal, items.length);
-  return { items, hasItems, total, hasTotal, page, pageSize };
 }
 
 async function loadAllTaskItems(endpoint: string): Promise<unknown[]> {
