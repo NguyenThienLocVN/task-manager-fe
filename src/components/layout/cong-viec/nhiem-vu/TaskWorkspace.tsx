@@ -7,6 +7,7 @@ import { useAuth } from "@/context/AuthContext";
 import { filterTasksByScope, getTaskScope } from "@/lib/auth/task-scope";
 import { apiRequest } from "@/lib/auth/api";
 import { selectTaskRoute } from "@/lib/task-route-selection";
+import { canSendTaskReminder } from "@/lib/task-reminder";
 import FilePreviewModal, { type PreviewFile } from "@/components/common/FilePreviewModal";
 
 type TaskStatus =
@@ -1530,6 +1531,8 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
   const isAssigningUser = Boolean(user?.id && (detail?.task.assignedById === String(user.id) || text(record(routeIssuer)?.id ?? routeIssuer) === String(user.id)));
   const isIssuer = isAssigningUser || Boolean(user?.id && detail?.task.createdById === String(user.id));
   const isResponsible = Boolean(user?.id && responsibleUserId === String(user.id));
+  const canRemind = canSendTaskReminder(hasPermission("TASK_SEND_NOTI"), userRoles, isAssigningUser);
+  const reminderTargetMissing = Boolean(detail?.task.isMultiDepartment && (!taskRoute || !responsibleUserId));
   const selectedTaskPath = selectedTask ? `/tasks/${encodeURIComponent(selectedTask.id)}` : "";
 
   return (
@@ -2138,7 +2141,7 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
                         </ul>
                       </div>
                     )}
-                    {hasPermission("TASK_SEND_NOTI") && (!detail.task.isMultiDepartment || Boolean(taskRoute && responsibleUserId)) && (
+                    {canRemind && (
                       <div className="group relative mt-4 w-full">
                         <span
                           id="task-reminder-tooltip"
@@ -2151,7 +2154,7 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
                           type="button"
                           aria-describedby="task-reminder-tooltip"
                           className={`${buttonClass} w-full`}
-                          disabled={Boolean(activeAction)}
+                          disabled={Boolean(activeAction) || reminderTargetMissing}
                           onClick={() => void sendReminder()}
                         >
                           {activeAction === "remind" ? (
@@ -2161,6 +2164,9 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
                           )}
                           {activeAction === "remind" ? "ĐANG GỬI..." : "GỬI CẢNH BÁO"}
                         </button>
+                        {reminderTargetMissing && (
+                          <p className="mt-2 text-xs text-slate-500">Chưa xác định được phòng ban hoặc người phụ trách để gửi cảnh báo.</p>
+                        )}
                       </div>
                     )}
                   </article>

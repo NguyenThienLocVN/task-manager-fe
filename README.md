@@ -67,6 +67,10 @@ can complete the shared task independently of the routes, so its average
 progress may remain below 100% and unfinished routes can still be processed.
 Legacy tasks retain their existing workflow without `routeId`.
 
+The reminder button is shown to users with `TASK_SEND_NOTI` who are department
+leaders, organization leaders, or the task's assigning user. A shared task
+requires a selected route with a responsible user before a reminder can be sent.
+
 The route-selection tests can be run with Node.js 22.18 or newer:
 `node --test tests/task-route-selection.test.mjs`.
 
