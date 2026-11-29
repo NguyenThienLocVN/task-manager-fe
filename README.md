@@ -50,7 +50,11 @@ statuses are `NEW`, `ASSIGNED`, `IN_PROGRESS`, `PENDING_REVIEW`, `COMPLETED`,
 and `CANCELLED`.
 
 Shared tasks can be created with `departmentIds` when the user has both
-`TASK_CREATE` and `TASK_ASSIGN`. The backend must have the multi-department
+`TASK_CREATE` and `TASK_ASSIGN`. The creator chooses a `mainDepartmentId` from
+the selected departments; the other departments coordinate. The workspace
+displays each route's `department_role` and does not infer a main department
+for older tasks where that field is null. Department roles do not change the
+workflow, permissions or notifications. The backend must have the multi-department
 task migration applied before this feature is deployed. The API creates the
 routes and sends deduplicated internal notifications; it does not send email
 on assignment. The workspace warns when a department has no eligible leader.
@@ -71,8 +75,8 @@ The reminder button is shown to users with `TASK_SEND_NOTI` who are department
 leaders, organization leaders, or the task's assigning user. A shared task
 requires a selected route with a responsible user before a reminder can be sent.
 
-The route-selection tests can be run with Node.js 22.18 or newer:
-`node --test tests/task-route-selection.test.mjs`.
+The task workflow tests can be run with Node.js 22.18 or newer:
+`node --test tests/task-route-selection.test.mjs tests/task-departments.test.mjs tests/task-reminder.test.mjs`.
 
 ## System guide
 

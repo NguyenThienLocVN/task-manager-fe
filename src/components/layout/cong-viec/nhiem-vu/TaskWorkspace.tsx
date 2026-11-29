@@ -8,6 +8,7 @@ import { filterTasksByScope, getTaskScope } from "@/lib/auth/task-scope";
 import { apiRequest } from "@/lib/auth/api";
 import { selectTaskRoute } from "@/lib/task-route-selection";
 import { canSendTaskReminder } from "@/lib/task-reminder";
+import { departmentAssignment, departmentRoleLabel } from "@/lib/task-departments";
 import FilePreviewModal, { type PreviewFile } from "@/components/common/FilePreviewModal";
 
 type TaskStatus =
@@ -57,6 +58,7 @@ type TaskForm = {
   documentId: string;
   departmentId: string;
   departmentIds: string[];
+  mainDepartmentId: string;
   assigneeId: string;
   startDate: string;
   dueDate: string;
@@ -111,6 +113,7 @@ const INITIAL_FORM: TaskForm = {
   documentId: "",
   departmentId: "",
   departmentIds: [],
+  mainDepartmentId: "",
   assigneeId: "",
   startDate: new Date().toISOString().slice(0, 10),
   dueDate: "",
@@ -1219,6 +1222,13 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
       setNotice({ type: "error", text: "Vui lòng nhập tiêu đề, phòng ban và hạn xử lý." });
       return;
     }
+    const sharedAssignment = assignmentMode === "multiple"
+      ? departmentAssignment(form.departmentIds, form.mainDepartmentId)
+      : null;
+    if (sharedAssignment && "error" in sharedAssignment) {
+      setNotice({ type: "error", text: sharedAssignment.error });
+      return;
+    }
     if (assignmentMode === "direct" && !form.assigneeId) {
       setNotice({ type: "error", text: "Vui lòng chọn chuyên viên nhận việc." });
       return;
@@ -1265,7 +1275,7 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
           priority: TASK_PRIORITY_VALUES[form.priority] ?? 2,
           isImportant: form.isImportant,
           isConfidential: form.isConfidential,
-          ...(assignmentMode === "multiple" ? { departmentIds: form.departmentIds } : {}),
+          ...sharedAssignment,
         }),
       });
       const createdRecord = record(unwrap(created));
@@ -1752,12 +1762,29 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
                     <div className="max-h-48 space-y-2 overflow-y-auto">
                       {currentOrganizationDepartments.map((department) => (
                         <label key={department.id} className="flex items-center gap-2 text-sm text-slate-700">
-                          <input type="checkbox" checked={form.departmentIds.includes(department.id)} onChange={(event) => setForm({ ...form, departmentIds: event.target.checked ? [...form.departmentIds, department.id] : form.departmentIds.filter((id) => id !== department.id) })} />
+                          <input type="checkbox" checked={form.departmentIds.includes(department.id)} onChange={(event) => {
+                            const checked = event.target.checked;
+                            setForm((current) => ({
+                              ...current,
+                              departmentIds: checked ? [...current.departmentIds, department.id] : current.departmentIds.filter((id) => id !== department.id),
+                              mainDepartmentId: !checked && current.mainDepartmentId === department.id ? "" : current.mainDepartmentId,
+                            }));
+                          }} />
                           {department.name}
                         </label>
                       ))}
                       {!currentOrganizationDepartments.length && <p className="text-sm text-slate-500">Không có phòng ban đang hoạt động trong cơ quan.</p>}
                     </div>
+                    <label className="mt-4 block text-sm font-semibold text-slate-700">
+                      Phòng phụ trách chính *
+                      <select required disabled={!form.departmentIds.length} className={`${inputClass} mt-1.5 disabled:bg-slate-50`} value={form.mainDepartmentId} onChange={(event) => setForm({ ...form, mainDepartmentId: event.target.value })}>
+                        <option value="">Chọn phòng phụ trách chính</option>
+                        {currentOrganizationDepartments.filter((department) => form.departmentIds.includes(department.id)).map((department) => (
+                          <option key={department.id} value={department.id}>{department.name}</option>
+                        ))}
+                      </select>
+                      <span className="mt-1 block text-xs font-normal text-slate-500">Các phòng còn lại phối hợp xử lý.</span>
+                    </label>
                   </fieldset>
                 )}
                 {((isDepartmentLeader && form.assignmentMode !== "multiple") ||
@@ -1890,6 +1917,7 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
                         const routeWorkStatus = text(read(route, "workStatus", "work_status")).toUpperCase();
                         const routeProgress = Number(read(route, "progressPercent", "progress_percent"));
                         const routeResponsibleId = text(read(route, "responsibleUserId", "responsible_user_id"));
+                        const departmentRole = read(route, "departmentRole", "department_role");
                         return (
                           <button key={id} type="button" disabled={!canChooseTaskRoute || !id || Boolean(activeAction)} aria-pressed={effectiveRouteId === id} onClick={() => {
                             setSelectedRouteId(id);
@@ -1904,7 +1932,12 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
                             setActionNote("");
                             setAcceptNote("");
                           }} className={`rounded-xl border p-3 text-left text-sm ${effectiveRouteId === id ? "border-blue-500 bg-blue-50" : "border-slate-200 bg-white"}`}>
-                            <span className="block font-semibold">{departmentName || "Phòng ban không xác định"}</span>
+                            <span className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold">{departmentName || "Phòng ban không xác định"}</span>
+                              <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${departmentRole === "MAIN" ? "bg-amber-100 text-amber-900" : departmentRole === "COORDINATE" ? "bg-sky-100 text-sky-800" : "bg-slate-100 text-slate-600"}`}>
+                                {departmentRoleLabel(departmentRole)}
+                              </span>
+                            </span>
                             <span className="mt-1 block text-slate-600">Trạng thái tiếp nhận: <span className="font-semibold text-blue-700">{routeStatus === "PENDING" ? "Chờ tiếp nhận" : routeStatus === "ACCEPTED" ? "Đã tiếp nhận" : routeStatus || "—"}</span></span>
                             <span className="block text-slate-600">Trạng thái xử lý: <span className="font-semibold text-blue-700">{STATUS_LABELS[routeWorkStatus as TaskStatus] ?? (routeWorkStatus || "—")} · {Number.isFinite(routeProgress) ? routeProgress : 0}%</span></span>
                             <span className="block text-slate-600">Phụ trách: <span className="font-semibold text-blue-700">{users.find((person) => person.id === routeResponsibleId)?.name || routeResponsibleId || "Chưa phân công"}</span></span>
@@ -1923,11 +1956,20 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
                             : "Không tìm thấy tuyến được phân công cho tài khoản."}
                     </p>}
                     {isIssuer && hasPermission("TASK_UPDATE") && detail.task.status !== "COMPLETED" && (
-                      <button type="button" className={`${buttonClass} mt-4`} disabled={Boolean(activeAction)} onClick={() => {
-                        if (window.confirm("Hoàn thành công việc chung? Các phòng chưa xong vẫn tiếp tục xử lý.")) {
-                          void runTaskAction("complete", `${selectedTaskPath}/complete`, {}, "Đã hoàn thành công việc chung; các phòng chưa xong vẫn tiếp tục xử lý.");
-                        }
-                      }}>Hoàn thành công việc chung</button>
+                      <div className="group relative mt-4 w-fit">
+                        <span
+                          id="task-complete-tooltip"
+                          role="tooltip"
+                          className="invisible absolute bottom-full left-0 z-10 mb-2 w-max max-w-[min(20rem,calc(100vw-3rem))] rounded-lg bg-slate-900 px-3 py-2 text-center text-xs font-medium leading-5 text-white opacity-0 shadow-lg transition-opacity group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100"
+                        >
+                          Lãnh đạo cơ quan bấm nút để xác nhận hoàn thành và đóng công việc
+                        </span>
+                        <button type="button" aria-describedby="task-complete-tooltip" className={buttonClass} disabled={Boolean(activeAction)} onClick={() => {
+                          if (window.confirm("Hoàn thành công việc chung? Các phòng chưa xong vẫn tiếp tục xử lý.")) {
+                            void runTaskAction("complete", `${selectedTaskPath}/complete`, {}, "Đã hoàn thành công việc chung; các phòng chưa xong vẫn tiếp tục xử lý.");
+                          }
+                        }}>Hoàn thành công việc chung</button>
+                      </div>
                     )}
                   </section>
                 )}
@@ -2072,7 +2114,7 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
                           </p>
                         )}
                     </div>
-                    {hasPermission("TASK_ASSIGN") &&
+                    {routeDepartmentLeader && hasPermission("TASK_ASSIGN") &&
                       (detail.task.isMultiDepartment
                         ? Boolean(taskRoute) && taskRouteStatus === "ACCEPTED" && ["ASSIGNED", "IN_PROGRESS"].includes(workStatus)
                         : taskRouteType === "DEPARTMENT" && ["ASSIGNED", "IN_PROGRESS"].includes(detail.task.status)) && (
