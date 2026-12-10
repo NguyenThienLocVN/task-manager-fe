@@ -13,7 +13,7 @@ export default function PublicTaskReportsPage() {
   return (
     <main className="min-h-screen bg-slate-50 text-slate-900">
 
-      <div className="mx-auto max-w-7xl space-y-6 px-5 py-8 sm:px-8 sm:py-10">
+      <div className="mx-auto max-w-7xl space-y-6 px-5 py-6 sm:px-6 sm:py-6">
         <PublicTaskReports />
       </div>
 

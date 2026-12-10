@@ -74,6 +74,9 @@ The report displays totals and per-department counts by status, overdue work,
 and average progress. It contains aggregate data only: confidential tasks,
 task content, and individual names are not displayed. Multi-department tasks
 are counted using each department route's status, as provided by the backend.
+The department table always includes the seven configured departments in their
+configured order; departments without matching report rows are displayed with
+zero metrics, and other departments are hidden.
 The page can filter by due-date range with `dueDateFrom` and `dueDateTo`.
 Its weekly and monthly presets run from Monday or the first day of the current
 month through today; the quarterly preset covers the full current quarter.

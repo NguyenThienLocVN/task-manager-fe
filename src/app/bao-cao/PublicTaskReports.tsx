@@ -17,20 +17,12 @@ import {
   ResponsiveContainer,
   Tooltip,
 } from "recharts";
+import {
+  mergeDepartmentReportRows,
+  type DepartmentReportRow,
+} from "@/lib/public-task-report";
 
-type ReportRow = {
-  organizationName: string;
-  departmentName: string;
-  total: number;
-  new: number;
-  assigned: number;
-  inProgress: number;
-  pendingReview: number;
-  completed: number;
-  cancelled: number;
-  overdue: number;
-  averageProgress: number;
-};
+type ReportRow = DepartmentReportRow;
 
 type ReportTotals = Pick<
   ReportRow,
@@ -403,10 +395,10 @@ export default function PublicTaskReports() {
       const response = await fetch(
         `/api/public/reports/tasks/by-department${query}`,
         {
-          method: "GET",
-          cache: "no-store",
-          credentials: "omit",
-          signal,
+        method: "GET",
+        cache: "no-store",
+        credentials: "omit",
+        signal,
         },
       );
       if (!response.ok) {
@@ -418,7 +410,7 @@ export default function PublicTaskReports() {
         );
       }
       const data: unknown = await response.json();
-      const reportRows = normalizeReport(data);
+      const reportRows = mergeDepartmentReportRows(normalizeReport(data));
       if (!signal?.aborted) {
         setRows(reportRows);
         setLastUpdated(new Date());
@@ -503,7 +495,7 @@ export default function PublicTaskReports() {
 
   return (
     <>
-      <section className="flex flex-col justify-between gap-4 rounded-2xl bg-gradient-to-br from-blue-950 via-blue-900 to-cyan-900 p-6 text-white sm:flex-row sm:items-center sm:p-8">
+      <section className="flex flex-col justify-between gap-4 rounded-2xl bg-gradient-to-br from-blue-950 via-blue-900 to-cyan-900 p-6 text-white sm:flex-row sm:items-center sm:p-6">
         <div>
           <div className="mb-3 inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/10 px-3 py-1 text-xs font-semibold text-blue-50">
             <Shield className="h-4 w-4" aria-hidden="true" />
@@ -694,7 +686,7 @@ export default function PublicTaskReports() {
             <p className="mt-1 text-sm text-slate-500">
               {isLoading
                 ? "Đang tải số liệu..."
-                : `${formatNumber(rows.length)} phòng ban trong báo cáo`}
+                : `${formatNumber(rows.length)} phòng ban`}
             </p>
           </header>
           <div className="overflow-x-auto">
