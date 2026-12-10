@@ -36,6 +36,48 @@ deadline. Production deployments must use HTTPS so the session cookies are
 marked Secure.
 Production deployments must use HTTPS so the session cookie is marked Secure.
 
+## Incoming document classification and visibility
+
+Apply
+`database/migrations/20261203_document_access_and_classification.sql`
+before deploying the matching backend. The incoming-document page uses
+`GET /documents/inbox` for its list and sends `processingType` when filtering
+for `NEEDS_PROCESSING` or `READ_ONLY`. New documents default to
+`NEEDS_PROCESSING`; users can choose `READ_ONLY` when adding one. Read-only
+documents do not offer the processing-assignment workflow. The backend sets a
+new document's organization and receiver from the authenticated account, so
+the frontend does not submit those values.
+
+The page describes the organization-based visibility rules and relies on the
+backend to scope the list, document details, and file previews/downloads.
+Administrators and organization leaders see all documents in their
+organization. Department leaders see documents in mapped fields and documents
+routed or assigned to them or their department by an organization leader.
+Specialists see only documents directly assigned to them by an organization or
+department leader. The backend evaluates active assignments/routes linked to
+tasks by `documentId`.
+
+Administrators and organization leaders can manage field/department mappings
+from the incoming-document page. The interface loads each field's
+`departmentIds` from `GET /document-fields` and saves changes with
+`PUT /document-fields/{fieldId}/departments`, sending
+`{"departmentIds":["<department UUID>"]}`. Clearing all selected departments
+removes the mapping. The backend must authorize mapping updates to
+`QUAN_TRI_VIEN` and `LANH_DAO_CO_QUAN`.
+
+## Public task report
+
+The public report at `/bao-cao` reads the unauthenticated
+`GET /api/public/reports/tasks/by-department` endpoint. The Next.js route
+proxies this request without forwarding session cookies or access tokens.
+The report displays totals and per-department counts by status, overdue work,
+and average progress. It contains aggregate data only: confidential tasks,
+task content, and individual names are not displayed. Multi-department tasks
+are counted using each department route's status, as provided by the backend.
+The page can filter by due-date range with `dueDateFrom` and `dueDateTo`.
+Its weekly and monthly presets run from Monday or the first day of the current
+month through today; the quarterly preset covers the full current quarter.
+
 ## Task workflows
 
 The task dashboard and workspace reuse the authenticated NestJS API through the

@@ -10,7 +10,7 @@ export default function IncomingDocumentsPage() {
   return (
     <AdminLayout
       title="Văn bản đến"
-      description="Xem văn bản được phân công cho bạn hoặc phòng ban của bạn."
+      description="Văn bản được hiển thị theo cơ quan, lĩnh vực và luồng phân công của tài khoản."
       requiredPermission="DOCUMENT_VIEW"
     >
       <IncomingDocuments direction="INCOMING" />

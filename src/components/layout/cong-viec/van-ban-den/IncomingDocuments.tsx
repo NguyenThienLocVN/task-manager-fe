@@ -1,7 +1,6 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import Link from "next/link";
 import {
   AlertCircle,
   Bot,
@@ -36,6 +35,7 @@ type DocumentStatus =
   | "COMPLETED"
   | "ARCHIVED";
 type DocumentDirection = "INCOMING" | "OUTGOING";
+type ProcessingType = "NEEDS_PROCESSING" | "READ_ONLY";
 type Priority = "low" | "medium" | "high" | "urgent";
 
 type AiAnalysis = {
@@ -57,6 +57,7 @@ type IncomingDocument = {
   issuingAgency: string;
   fieldId: string;
   fieldName: string;
+  processingType: ProcessingType;
   receivedDate: string;
   fileUrl: string;
   receivedBy: string;
@@ -77,6 +78,7 @@ type Option = {
 type DocumentField = {
   id: string;
   name: string;
+  departmentIds: string[];
 };
 
 type DocumentForm = {
@@ -86,8 +88,8 @@ type DocumentForm = {
   documentType: string;
   issuingAgency: string;
   fieldId: string;
+  processingType: ProcessingType;
   receivedDate: string;
-  receivedBy: string;
   status: DocumentStatus;
 };
 
@@ -132,8 +134,8 @@ const emptyDocumentForm: DocumentForm = {
   documentType: "",
   issuingAgency: "",
   fieldId: "",
+  processingType: "NEEDS_PROCESSING",
   receivedDate: "",
-  receivedBy: "",
   status: "RECEIVED",
 };
 
@@ -153,6 +155,11 @@ const statusLabels: Record<DocumentStatus, string> = {
   PROCESSING: "Đang xử lý",
   COMPLETED: "Đã hoàn thành",
   ARCHIVED: "Đã lưu trữ",
+};
+
+const processingTypeLabels: Record<ProcessingType, string> = {
+  NEEDS_PROCESSING: "Cần xử lý",
+  READ_ONLY: "Chỉ đọc",
 };
 
 const priorityLabels: Record<Priority, string> = {
@@ -430,6 +437,10 @@ function normalizeDocument(value: unknown): IncomingDocument {
         record.fieldName ??
         record.field_name,
     ),
+    processingType:
+      readValue(record, "processingType", "processing_type") === "READ_ONLY"
+        ? "READ_ONLY"
+        : "NEEDS_PROCESSING",
     receivedDate: text(readValue(record, "receivedDate", "received_date")),
     fileUrl: text(readValue(record, "fileUrl", "file_url")),
     receivedBy: text(readValue(record, "receivedBy", "received_by")),
@@ -494,7 +505,14 @@ function normalizeDocumentField(value: unknown): DocumentField {
   ) {
     throw new Error("Dữ liệu lĩnh vực thiếu mã hoặc tên.");
   }
-  return { id: String(id), name };
+  const departmentIds = readValue(record ?? {}, "departmentIds", "department_ids");
+  return {
+    id: String(id),
+    name,
+    departmentIds: Array.isArray(departmentIds)
+      ? departmentIds.map((departmentId) => String(departmentId))
+      : [],
+  };
 }
 
 function dateInput(value: string): string {
@@ -614,7 +632,7 @@ export default function IncomingDocuments({
 }: {
   direction?: DocumentDirection;
 }) {
-  const { user } = useAuth();
+  const { user, hasRole } = useAuth();
   const scope = getTaskScope(user);
   const [documents, setDocuments] = useState<IncomingDocument[]>([]);
   const [documentFields, setDocumentFields] = useState<DocumentField[]>([]);
@@ -649,17 +667,25 @@ export default function IncomingDocuments({
   const [keyword, setKeyword] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [fieldFilter, setFieldFilter] = useState("");
+  const [processingFilter, setProcessingFilter] = useState("all");
+  const [fieldMapping, setFieldMapping] = useState<DocumentField | null>(null);
+  const [mappingDepartmentIds, setMappingDepartmentIds] = useState<string[]>([]);
+  const [isSavingFieldMapping, setIsSavingFieldMapping] = useState(false);
+  const [fieldMappingError, setFieldMappingError] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [totalDocuments, setTotalDocuments] = useState(0);
   const listRequestId = useRef(0);
   const detailRequestId = useRef(0);
+  const canManageFieldMappings =
+    hasRole("QUAN_TRI_VIEN") || hasRole("LANH_DAO_CO_QUAN");
 
   const loadDocuments = useCallback(async (
     requestedPage: number,
     search: string,
     status: string,
     fieldId: string,
+    processingType: string,
   ) => {
     const requestId = ++listRequestId.current;
     setIsLoading(true);
@@ -671,9 +697,12 @@ export default function IncomingDocuments({
     if (search.trim()) params.set("search", search.trim());
     if (status !== "all") params.set("status", status);
     if (fieldId) params.set("fieldId", fieldId);
+    if (direction === "INCOMING" && processingType !== "all") {
+      params.set("processingType", processingType);
+    }
     try {
       const endpoint = direction === "INCOMING" ? "inbox" : "outbox";
-      if (scope !== "all") {
+      if (direction === "OUTGOING" && scope !== "all") {
         // Văn bản chỉ gắn với phòng ban/người xử lý thông qua công việc, nên lọc theo công việc trong phạm vi quyền.
         const taskItems = await loadAllTaskItems(
           scope === "assigned" ? "/tasks/my-tasks" : "/tasks",
@@ -810,10 +839,10 @@ export default function IncomingDocuments({
 
   useEffect(() => {
     const timeout = window.setTimeout(() => {
-      void loadDocuments(page, keyword, statusFilter, fieldFilter);
+      void loadDocuments(page, keyword, statusFilter, fieldFilter, processingFilter);
     }, keyword ? 300 : 0);
     return () => window.clearTimeout(timeout);
-  }, [fieldFilter, keyword, loadDocuments, page, statusFilter]);
+  }, [fieldFilter, keyword, loadDocuments, page, processingFilter, statusFilter]);
 
   useEffect(() => {
     if (!notice) return;
@@ -858,8 +887,8 @@ export default function IncomingDocuments({
       documentType: document.documentType,
       issuingAgency: document.issuingAgency,
       fieldId: document.fieldId,
+      processingType: document.processingType,
       receivedDate: dateInput(document.receivedDate),
-      receivedBy: document.receivedBy,
       status: document.status,
     });
     setDocumentTypeQuery(documentTypeLabel(document.documentType));
@@ -1181,8 +1210,8 @@ export default function IncomingDocuments({
       documentType: form.documentType.trim(),
       issuingAgency: form.issuingAgency.trim(),
       fieldId: form.fieldId || null,
+      ...(!editingDocument ? { processingType: form.processingType } : {}),
       receivedDate: form.receivedDate || null,
-      receivedBy: form.receivedBy.trim() || user?.id || null,
       status: form.status,
     };
     let metadataSaved = false;
@@ -1229,7 +1258,7 @@ export default function IncomingDocuments({
       setSelectedFile(null);
       const nextPage = editingDocument ? page : 1;
       setPage(nextPage);
-      await loadDocuments(nextPage, keyword, statusFilter, fieldFilter);
+      await loadDocuments(nextPage, keyword, statusFilter, fieldFilter, processingFilter);
     } catch (requestError) {
       const message = errorMessage(
         requestError,
@@ -1243,6 +1272,45 @@ export default function IncomingDocuments({
       setNotice({ type: "error", text: contextualMessage });
     } finally {
       setIsSaving(false);
+    }
+  };
+
+  const openFieldMapping = (field: DocumentField) => {
+    setFieldMapping(field);
+    setMappingDepartmentIds(field.departmentIds);
+    setFieldMappingError(null);
+  };
+
+  const saveFieldMapping = async () => {
+    if (!fieldMapping) return;
+    setIsSavingFieldMapping(true);
+    setFieldMappingError(null);
+    try {
+      await apiRequest<unknown>(
+        `/document-fields/${encodeURIComponent(fieldMapping.id)}/departments`,
+        {
+          method: "PUT",
+          body: JSON.stringify({ departmentIds: mappingDepartmentIds }),
+        },
+      );
+      setDocumentFields((current) =>
+        current.map((field) =>
+          field.id === fieldMapping.id
+            ? { ...field, departmentIds: mappingDepartmentIds }
+            : field,
+        ),
+      );
+      setFieldMapping(null);
+      setNotice({
+        type: "success",
+        text: "Đã cập nhật phòng ban được xem lĩnh vực này.",
+      });
+    } catch (requestError) {
+      setFieldMappingError(
+        errorMessage(requestError, "Không thể cập nhật ánh xạ lĩnh vực."),
+      );
+    } finally {
+      setIsSavingFieldMapping(false);
     }
   };
 
@@ -1284,6 +1352,10 @@ export default function IncomingDocuments({
   const assignDocument = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (modal?.type !== "detail") return;
+    if (modal.document.processingType === "READ_ONLY") {
+      setAssignmentError("Văn bản chỉ đọc không thể phân công xử lý.");
+      return;
+    }
     if (isAssignmentLoading || assignmentLookupError) {
       setAssignmentError(
         "Vui lòng tải được trạng thái nhiệm vụ đã liên kết trước khi phân công.",
@@ -1389,7 +1461,7 @@ export default function IncomingDocuments({
         method: "PATCH",
         body: JSON.stringify({ status: "PROCESSING" }),
       });
-      await loadDocuments(page, keyword, statusFilter, fieldFilter);
+      await loadDocuments(page, keyword, statusFilter, fieldFilter, processingFilter);
     } catch (requestError) {
       const message = errorMessage(
         requestError,
@@ -1462,20 +1534,44 @@ export default function IncomingDocuments({
         <div className="absolute -right-3 -top-7 h-44 w-44 rounded-full border border-white/10" />
         <div className="relative flex flex-col gap-6 sm:flex-row sm:justify-between items-center">
           <div className="max-w-2xl">
-
+            {direction === "INCOMING" && (
+              <p className="text-sm leading-6 text-blue-50">
+                Văn bản được giới hạn theo cơ quan. Quản trị viên và lãnh đạo cơ
+                quan xem toàn bộ văn bản; lãnh đạo phòng xem văn bản thuộc lĩnh
+                vực được ánh xạ hoặc được lãnh đạo cơ quan chuyển đến phòng/cá
+                nhân; chuyên viên chỉ xem văn bản được lãnh đạo cơ quan hoặc
+                lãnh đạo phòng giao trực tiếp. Quyền xem chi tiết và tệp được
+                hệ thống kiểm tra.
+              </p>
+            )}
           </div>
           {direction === "INCOMING" && (
-            <button
-              type="button"
-              onClick={openCreate}
-              className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-white px-4 py-3 text-sm font-bold text-[#0e3060] shadow-lg shadow-blue-950/15 transition hover:-translate-y-0.5 hover:bg-blue-50"
-            >
-              <FilePlus2 className="h-4 w-4" />
-              Thêm văn bản
-            </button>
+            <div className="flex flex-wrap justify-end gap-2">
+              {canManageFieldMappings && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (documentFields[0]) openFieldMapping(documentFields[0]);
+                  }}
+                  disabled={!documentFields.length}
+                  className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl border border-white/50 bg-white/10 px-4 py-3 text-sm font-bold text-white transition hover:bg-white/20 disabled:opacity-50"
+                >
+                  <UsersRound className="h-4 w-4" />
+                  Ánh xạ lĩnh vực
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={openCreate}
+                className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-white px-4 py-3 text-sm font-bold text-[#0e3060] shadow-lg shadow-blue-950/15 transition hover:-translate-y-0.5 hover:bg-blue-50"
+              >
+                <FilePlus2 className="h-4 w-4" />
+                Thêm văn bản
+              </button>
+            </div>
           )}
         </div>
-        <div className="relative mt-7 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="relative grid grid-cols-2 gap-3 sm:grid-cols-4">
           {[
             { label: "Tổng văn bản", value: counts.all, icon: FileText },
             { label: "Chờ xử lý · trang này", value: counts.pending, icon: FileSearch2 },
@@ -1508,12 +1604,15 @@ export default function IncomingDocuments({
               </h3>
               <p className="mt-1 text-sm text-slate-500">
                 {totalDocuments} văn bản
-                {keyword || statusFilter !== "all" || fieldFilter
+                {keyword ||
+                statusFilter !== "all" ||
+                fieldFilter ||
+                processingFilter !== "all"
                   ? " phù hợp điều kiện tìm kiếm"
                   : " trong hệ thống"}
               </p>
             </div>
-            <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+            <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
               <label className="relative block">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <input
@@ -1561,6 +1660,25 @@ export default function IncomingDocuments({
                   </option>
                 ))}
               </select>
+              {direction === "INCOMING" && (
+                <select
+                  value={processingFilter}
+                  onChange={(event) => {
+                    setProcessingFilter(event.target.value);
+                    setPage(1);
+                  }}
+                  className={inputClass}
+                  aria-label="Lọc theo diện xử lý"
+                >
+                  <option value="all">Tất cả diện xử lý</option>
+                  <option value="NEEDS_PROCESSING">
+                    {processingTypeLabels.NEEDS_PROCESSING}
+                  </option>
+                  <option value="READ_ONLY">
+                    {processingTypeLabels.READ_ONLY}
+                  </option>
+                </select>
+              )}
             </div>
           </div>
 
@@ -1571,7 +1689,13 @@ export default function IncomingDocuments({
               <button
                 type="button"
                 onClick={() =>
-                  void loadDocuments(page, keyword, statusFilter, fieldFilter)
+                  void loadDocuments(
+                    page,
+                    keyword,
+                    statusFilter,
+                    fieldFilter,
+                    processingFilter,
+                  )
                 }
                 className="font-semibold underline underline-offset-2"
               >
@@ -1631,7 +1755,8 @@ export default function IncomingDocuments({
                           </span>
                           <span className="mt-1 block text-xs text-slate-500">
                             {document.documentNo || "Chưa có số"} ·{" "}
-                            {document.documentType || "Chưa phân loại"}
+                            {document.documentType || "Chưa phân loại"} ·{" "}
+                            {processingTypeLabels[document.processingType]}
                           </span>
                         </button>
                       </td>
@@ -1928,6 +2053,33 @@ export default function IncomingDocuments({
                   ))}
                 </select>
               </Field>
+              {direction === "INCOMING" && !modal.document && (
+                <Field label="Loại xử lý">
+                  <select
+                    value={form.processingType}
+                    onChange={(event) =>
+                      setForm({
+                        ...form,
+                        processingType:
+                          event.target.value === "READ_ONLY"
+                            ? "READ_ONLY"
+                            : "NEEDS_PROCESSING",
+                      })
+                    }
+                    className={inputClass}
+                  >
+                    <option value="NEEDS_PROCESSING">
+                      {processingTypeLabels.NEEDS_PROCESSING}
+                    </option>
+                    <option value="READ_ONLY">
+                      {processingTypeLabels.READ_ONLY}
+                    </option>
+                  </select>
+                  <span className="block text-xs leading-5 text-slate-500">
+                    Văn bản chỉ đọc không tạo luồng phân công xử lý.
+                  </span>
+                </Field>
+              )}
               <Field label="Trạng thái">
                 <select
                   value={form.status}
@@ -2042,6 +2194,99 @@ export default function IncomingDocuments({
         </ModalShell>
       )}
 
+      {fieldMapping && (
+        <ModalShell
+          title="Ánh xạ lĩnh vực với phòng ban"
+          subtitle="Lãnh đạo phòng thuộc các phòng ban được chọn có thể xem văn bản thuộc lĩnh vực này."
+          onClose={() => {
+            if (!isSavingFieldMapping) setFieldMapping(null);
+          }}
+        >
+          <div className="space-y-5">
+            <Field label="Lĩnh vực">
+              <select
+                value={fieldMapping.id}
+                onChange={(event) => {
+                  const selectedField = documentFields.find(
+                    (field) => field.id === event.target.value,
+                  );
+                  if (selectedField) openFieldMapping(selectedField);
+                }}
+                className={inputClass}
+              >
+                {documentFields.map((field) => (
+                  <option key={field.id} value={field.id}>
+                    {field.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <fieldset className="space-y-2">
+              <legend className="text-sm font-medium text-slate-700">
+                Phòng ban được xem lĩnh vực này
+              </legend>
+              {departments.length ? (
+                <div className="max-h-64 space-y-1 overflow-y-auto rounded-xl border border-slate-200 p-2">
+                  {departments.map((department) => (
+                    <label
+                      key={department.id}
+                      className="flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2 text-sm text-slate-700 hover:bg-slate-50"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={mappingDepartmentIds.includes(department.id)}
+                        onChange={(event) =>
+                          setMappingDepartmentIds((current) =>
+                            event.target.checked
+                              ? [...current, department.id]
+                              : current.filter((id) => id !== department.id),
+                          )
+                        }
+                        className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                      />
+                      {department.name}
+                    </label>
+                  ))}
+                </div>
+              ) : (
+                <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-800">
+                  Chưa có phòng ban để thiết lập ánh xạ.
+                </p>
+              )}
+              <p className="text-xs leading-5 text-slate-500">
+                Bỏ chọn tất cả phòng ban sẽ xóa ánh xạ của lĩnh vực này.
+              </p>
+            </fieldset>
+            {fieldMappingError && (
+              <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700">
+                {fieldMappingError}
+              </p>
+            )}
+            <div className="flex flex-col-reverse gap-2 border-t border-slate-100 pt-4 sm:flex-row sm:justify-end">
+              <button
+                type="button"
+                onClick={() => setFieldMapping(null)}
+                disabled={isSavingFieldMapping}
+                className="rounded-xl border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={() => void saveFieldMapping()}
+                disabled={isSavingFieldMapping || isLoadingOptions}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
+              >
+                {isSavingFieldMapping && (
+                  <LoaderCircle className="h-4 w-4 animate-spin" />
+                )}
+                Lưu ánh xạ
+              </button>
+            </div>
+          </div>
+        </ModalShell>
+      )}
+
       {modal?.type === "detail" && (
         <ModalShell
           title="Chi tiết văn bản"
@@ -2056,11 +2301,18 @@ export default function IncomingDocuments({
           >
             <div className="space-y-5">
               <div>
-                <span
-                  className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ring-1 ring-inset ${statusClass(modal.document.status)}`}
-                >
-                  {statusLabels[modal.document.status]}
-                </span>
+                <div className="flex flex-wrap gap-2">
+                  <span
+                    className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ring-1 ring-inset ${statusClass(modal.document.status)}`}
+                  >
+                    {statusLabels[modal.document.status]}
+                  </span>
+                  {direction === "INCOMING" && (
+                    <span className="inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">
+                      {processingTypeLabels[modal.document.processingType]}
+                    </span>
+                  )}
+                </div>
                 <h3 className="mt-3 text-xl font-bold leading-snug text-slate-900">
                   {modal.document.title}
                 </h3>
@@ -2077,6 +2329,12 @@ export default function IncomingDocuments({
                       "—",
                   ],
                   ["Loại văn bản", modal.document.documentType || "—"],
+                  ...(direction === "INCOMING"
+                    ? [[
+                        "Loại xử lý",
+                        processingTypeLabels[modal.document.processingType],
+                      ]]
+                    : []),
                   [
                     direction === "INCOMING" ? "Ngày ký" : "Ngày văn bản",
                     displayDate(modal.document.documentDate),
@@ -2149,7 +2407,12 @@ export default function IncomingDocuments({
               )}
             </div>
 
-            {direction === "INCOMING" && (
+            {direction === "INCOMING" &&
+            modal.document.processingType === "READ_ONLY" ? (
+              <p className="self-start rounded-2xl border border-slate-200 bg-slate-50 p-4 text-sm leading-6 text-slate-600">
+                Đây là văn bản chỉ đọc, không áp dụng luồng phân công xử lý.
+              </p>
+            ) : direction === "INCOMING" ? (
             <form
               onSubmit={assignDocument}
               className="relative overflow-hidden rounded-3xl border border-indigo-200 bg-gradient-to-br from-indigo-50 via-white to-blue-50 p-4 shadow-[0_14px_40px_-20px_rgba(79,70,229,0.55)] sm:p-5"
@@ -2465,7 +2728,7 @@ export default function IncomingDocuments({
                 </button>
               </div>
             </form>
-            )}
+            ) : null}
           </div>
         </ModalShell>
       )}

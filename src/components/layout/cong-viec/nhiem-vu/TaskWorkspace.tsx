@@ -54,7 +54,7 @@ type TaskResultFile = {
   downloadUrl: string;
   routeId: string;
 };
-type Option = { id: string; name: string; departmentId?: string; organizationId?: string; isActive?: boolean };
+type Option = { id: string; name: string; departmentId?: string; organizationId?: string; isActive?: boolean; previewName?: string; filename?: string; processingType?: "NEEDS_PROCESSING" | "READ_ONLY" };
 type TaskForm = {
   title: string;
   description: string;
@@ -306,6 +306,14 @@ function normalizeOption(value: unknown, kind: "user" | "department" | "organiza
     departmentId: text(read(item, "departmentId", "department_id") ?? department?.id),
     organizationId: text(read(item, "organizationId", "organization_id") ?? organization?.id),
     isActive: item.isActive !== false && item.is_active !== false,
+    ...(kind === "document" ? {
+      processingType:
+        read(item, "processingType", "processing_type") === "READ_ONLY"
+          ? "READ_ONLY"
+          : "NEEDS_PROCESSING",
+      previewName: text(item.title),
+      filename: text(read(item, "fileUrl", "file_url")),
+    } : {}),
   };
 }
 
@@ -1761,7 +1769,7 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
                       onChange={(event) => setForm({ ...form, documentId: event.target.value })}
                     >
                       <option value="">Không liên kết văn bản</option>
-                      {documents.map((document) => (
+                      {documents.filter((document) => document.processingType !== "READ_ONLY").map((document) => (
                         <option key={document.id} value={document.id}>{document.name}</option>
                       ))}
                     </select>
@@ -2067,10 +2075,14 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
                           {label === "Văn bản nguồn: " && detail.task.documentId && (
                             <button
                               type="button"
-                              onClick={() => setPreviewFile({
-                                path: `/api/documents/${encodeURIComponent(detail.task.documentId)}/file`,
-                                name: "Văn bản nguồn",
-                              })}
+                              onClick={() => {
+                                const document = documents.find((item) => item.id === detail.task.documentId);
+                                setPreviewFile({
+                                  path: `/api/documents/${encodeURIComponent(detail.task.documentId)}/file`,
+                                  name: document?.previewName || "Văn bản nguồn",
+                                  filename: document?.filename,
+                                });
+                              }}
                               className="mt-2 inline-flex items-center gap-1.5 text-xs font-semibold text-blue-700 hover:text-blue-900"
                             >
                               <FileText className="h-3.5 w-3.5" />

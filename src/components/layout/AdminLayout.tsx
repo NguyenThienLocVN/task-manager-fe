@@ -416,6 +416,16 @@ export default function AdminLayout({
                       >
                         <Icon className="h-5 w-5" />
                         <span className="flex-1">{item.label}</span>
+                        {item.href === "/quan-tri/thong-bao" &&
+                          notificationUnread !== null &&
+                          notificationUnread > 0 && (
+                            <span
+                              aria-hidden="true"
+                              className="flex min-h-5 min-w-5 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold leading-none text-white"
+                            >
+                              {notificationUnread > 99 ? "99+" : notificationUnread}
+                            </span>
+                          )}
                         {active && <ChevronRight className="h-4 w-4" />}
                       </Link>
                     );

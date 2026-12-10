@@ -48,8 +48,8 @@ export async function callBackend(
   });
 }
 
-export async function proxyPublicGet(path: string) {
-  const backendResponse = await callBackend(path);
+export async function proxyPublicGet(path: string, search = "") {
+  const backendResponse = await callBackend(`${path}${search}`);
   const headers = new Headers({
     "Cache-Control": "no-store",
   });

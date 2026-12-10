@@ -872,7 +872,7 @@ export default function TaskReports() {
         </article>
 
         <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-          <h2 className="font-bold text-slate-900">Cơ cấu trạng thái</h2>
+          <h2 className="font-bold text-slate-900">Trạng thái hoàn thành</h2>
           <p className="mt-1 text-xs text-slate-500">
             Số lượng công việc trong từng trạng thái
           </p>
