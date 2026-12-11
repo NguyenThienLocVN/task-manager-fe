@@ -8,6 +8,8 @@ import { filterTasksByScope, getTaskScope } from "@/lib/auth/task-scope";
 import { apiRequest } from "@/lib/auth/api";
 import { selectTaskRoute } from "@/lib/task-route-selection";
 import { canSendTaskReminder } from "@/lib/task-reminder";
+import { isTaskOverdue } from "@/lib/task-overdue";
+import { buildTaskFilterQuery } from "@/lib/task-filter-query";
 import { departmentAssignment, departmentRoleLabel } from "@/lib/task-departments";
 import { loadIncomingDocumentItems } from "@/lib/document-page";
 import { TASK_FILE_ACCEPT, taskCreateBody, taskFileError } from "@/lib/task-source";
@@ -354,14 +356,6 @@ function displayDateTime(value: string): string {
 
 function priorityLabel(value: string): string {
   return PRIORITY_LABELS[value.toLowerCase()] ?? value;
-}
-
-function isOverdue(task: Task): boolean {
-  if (!task.dueDate || ["COMPLETED", "CANCELLED"].includes(task.status)) return false;
-  const dueDate = new Date(task.dueDate);
-  if (Number.isNaN(dueDate.getTime())) return false;
-  dueDate.setHours(23, 59, 59, 999);
-  return dueDate.getTime() < Date.now();
 }
 
 function remainingDays(dueDateValue: string): number | null {
@@ -827,14 +821,18 @@ export default function TaskWorkspace({
       return initialFilters.status;
     }
     if (initialFilters?.statusGroup === "active") return "ACTIVE";
-    if (initialFilters?.overdue === "true") return "OVERDUE";
     return "all";
   });
+  const [overdueFilter, setOverdueFilter] = useState<
+    "all" | "true" | "false"
+  >(() =>
+    initialFilters?.overdue === "true" || initialFilters?.overdue === "false"
+      ? initialFilters.overdue
+      : "all",
+  );
   const [departmentIdFilter, setDepartmentIdFilter] = useState(
     initialFilters?.departmentId ?? "",
   );
-  const [userFilter, setUserFilter] = useState("all");
-  const [organizationFilter, setOrganizationFilter] = useState("all");
   const [page, setPage] = useState(1);
   const [isLoading, setIsLoading] = useState(true);
   const [isLoadingOptions, setIsLoadingOptions] = useState(true);
@@ -873,16 +871,14 @@ export default function TaskWorkspace({
     setIsLoading(true);
     setError(null);
     try {
-      const params = new URLSearchParams();
-      if (departmentIdFilter) params.set("departmentId", departmentIdFilter);
-      if (
-        statusFilter !== "all" &&
-        statusFilter !== "ACTIVE" &&
-        statusFilter !== "OVERDUE"
-      ) {
-        params.set("status", statusFilter);
-      }
-      const query = params.size ? `?${params.toString()}` : "";
+      const query = buildTaskFilterQuery({
+        status:
+          statusFilter === "all" || statusFilter === "ACTIVE"
+            ? undefined
+            : statusFilter,
+        overdue: overdueFilter,
+        departmentId: departmentIdFilter,
+      });
       const [allResult, mineResult, inboxResult] = await Promise.allSettled([
         apiRequest<unknown>(`/tasks${query}`),
         apiRequest<unknown>(`/tasks/my-tasks${query}`),
@@ -914,7 +910,7 @@ export default function TaskWorkspace({
     } finally {
       setIsLoading(false);
     }
-  }, [departmentIdFilter, statusFilter]);
+  }, [departmentIdFilter, overdueFilter, statusFilter]);
 
   const loadOptions = useCallback(async () => {
     setIsLoadingOptions(true);
@@ -995,21 +991,26 @@ export default function TaskWorkspace({
         `${task.code} ${task.title} ${task.description} ${task.departmentName} ${task.organizationName} ${task.responsibleUserName}`
           .toLocaleLowerCase("vi-VN")
           .includes(search);
-      return (
-        matchesSearch &&
-        (statusFilter === "all" ||
-          (statusFilter === "ACTIVE" &&
-            ["ASSIGNED", "IN_PROGRESS", "PENDING_REVIEW"].includes(
-              task.status,
-            )) ||
-          (statusFilter === "OVERDUE" && isOverdue(task)) ||
-          (!["ACTIVE", "OVERDUE"].includes(statusFilter) &&
-            task.status === statusFilter)) &&
-        (userFilter === "all" || task.responsibleUserId === userFilter) &&
-        (organizationFilter === "all" || task.organizationId === organizationFilter)
-      );
+      const matchesStatus =
+        statusFilter === "all" ||
+        (statusFilter === "ACTIVE" &&
+          ["ASSIGNED", "IN_PROGRESS", "PENDING_REVIEW"].includes(
+            task.status,
+          )) ||
+        (statusFilter !== "ACTIVE" && task.status === statusFilter);
+      const taskIsOverdue = isTaskOverdue(task.dueDate, task.status);
+      const matchesOverdue =
+        overdueFilter === "all" ||
+        (overdueFilter === "true" && taskIsOverdue) ||
+        (overdueFilter === "false" && !taskIsOverdue);
+      return matchesSearch && matchesStatus && matchesOverdue;
     });
-  }, [keyword, organizationFilter, statusFilter, userFilter, visibleTasks]);
+  }, [
+    keyword,
+    overdueFilter,
+    statusFilter,
+    visibleTasks,
+  ]);
   const pageSize = 10;
   const pageCount = Math.max(1, Math.ceil(filteredTasks.length / pageSize));
   const currentPage = Math.min(page, pageCount);
@@ -1018,7 +1019,9 @@ export default function TaskWorkspace({
     () => ({
       total: visibleTasks.length,
       active: visibleTasks.filter((task) => ["ASSIGNED", "IN_PROGRESS", "PENDING_REVIEW"].includes(task.status)).length,
-      overdue: visibleTasks.filter(isOverdue).length,
+      overdue: visibleTasks.filter((task) =>
+        isTaskOverdue(task.dueDate, task.status),
+      ).length,
       completed: visibleTasks.filter((task) => task.status === "COMPLETED").length,
     }),
     [visibleTasks],
@@ -1690,39 +1693,46 @@ export default function TaskWorkspace({
           <select className={inputClass} value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setPage(1); }} aria-label="Lọc trạng thái">
             <option value="all">Tất cả trạng thái</option>
             <option value="ACTIVE">Đang xử lý</option>
-            <option value="OVERDUE">Quá hạn</option>
             {Object.entries(STATUS_LABELS).map(([status, label]) => <option key={status} value={status}>{label}</option>)}
           </select>
-          <select className={inputClass} value={userFilter} onChange={(event) => { setUserFilter(event.target.value); setPage(1); }} aria-label="Lọc người phụ trách">
-            <option value="all">Mọi người phụ trách</option>
-            {users.map((person) => <option key={person.id} value={person.id}>{person.name}</option>)}
+          <select
+            className={inputClass}
+            value={departmentIdFilter}
+            onChange={(event) => {
+              setDepartmentIdFilter(event.target.value);
+              setPage(1);
+            }}
+            aria-label="Lọc phòng ban"
+          >
+            <option value="">Mọi phòng ban</option>
+            {departmentIdFilter &&
+              !departments.some(({ id }) => id === departmentIdFilter) && (
+                <option value={departmentIdFilter}>
+                  {departmentIdFilter}
+                </option>
+              )}
+            {departments.map((department) => (
+              <option key={department.id} value={department.id}>
+                {department.name}
+              </option>
+            ))}
           </select>
-          <select className={inputClass} value={organizationFilter} onChange={(event) => { setOrganizationFilter(event.target.value); setPage(1); }} aria-label="Lọc cơ quan">
-            <option value="all">Mọi cơ quan</option>
-            {organizations.map((organization) => <option key={organization.id} value={organization.id}>{organization.name}</option>)}
+          <select
+            className={inputClass}
+            value={overdueFilter}
+            onChange={(event) => {
+              setOverdueFilter(
+                event.target.value as "all" | "true" | "false",
+              );
+              setPage(1);
+            }}
+            aria-label="Lọc hạn xử lý"
+          >
+            <option value="all">Mọi tình trạng hạn</option>
+            <option value="true">Quá hạn</option>
+            <option value="false">Chưa quá hạn</option>
           </select>
         </div>
-        {departmentIdFilter && (
-          <div className="flex items-center justify-between gap-3 border-b border-slate-100 py-2 text-sm">
-            <span className="text-slate-600">
-              Đang lọc phòng ban:{" "}
-              <strong className="text-slate-900">
-                {departments.find(({ id }) => id === departmentIdFilter)?.name ??
-                  departmentIdFilter}
-              </strong>
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                setDepartmentIdFilter("");
-                setPage(1);
-              }}
-              className="shrink-0 font-semibold text-blue-700 hover:underline"
-            >
-              Xóa lọc
-            </button>
-          </div>
-        )}
         {error && <div className="my-4 flex gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800"><AlertCircle className="h-5 w-5 shrink-0" /><span className="flex-1">{error}</span><button type="button" className="font-semibold underline" onClick={() => void loadTasks()}>Thử lại</button></div>}
         <div className="overflow-x-auto">
           <table className="w-full min-w-[1000px] text-left text-sm">
@@ -1752,7 +1762,7 @@ export default function TaskWorkspace({
                     {task.isMultiDepartment ? "Theo từng phòng" : task.responsibleUserName || "Chưa phân công"}
                     <div className="mt-1 text-xs text-slate-500">{task.isMultiDepartment ? "Nhiều phòng ban" : task.departmentName || "Chưa có phòng ban"}{task.organizationName ? ` · ${task.organizationName}` : ""}</div>
                   </td>
-                  <td className={`px-4 py-2.5 ${isOverdue(task) ? "font-semibold text-rose-700" : "text-slate-600"}`}>
+                  <td className={`px-4 py-2.5 ${isTaskOverdue(task.dueDate, task.status) ? "font-semibold text-rose-700" : "text-slate-600"}`}>
                     <div className="flex flex-col items-start gap-1">
                       <span>
                       {displayDate(task.dueDate)}
@@ -1762,7 +1772,7 @@ export default function TaskWorkspace({
                           {reminder.label}
                         </span>
                       )}
-                      {isOverdue(task) && (
+                      {isTaskOverdue(task.dueDate, task.status) && (
                         <span className="text-xs">Quá hạn</span>
                       )}
                     </div>
@@ -1957,7 +1967,7 @@ export default function TaskWorkspace({
               </p>
               <button
                 type="button"
-                onClick={() => router.push("/quan-tri/cong-viec/nhiem-vu")}
+                onClick={() => router.back()}
                 className="mt-4 rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800"
               >
                 Quay lại danh sách
@@ -2004,7 +2014,7 @@ export default function TaskWorkspace({
                   onClick={() => {
                     setSelectedTask(null);
                     setDetail(null);
-                    router.push("/quan-tri/cong-viec/nhiem-vu");
+                    router.back();
                   }}
                 >
                   <ArrowLeft className="h-5 w-5" />
