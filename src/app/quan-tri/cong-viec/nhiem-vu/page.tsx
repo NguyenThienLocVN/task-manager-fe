@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import type { Metadata } from "next";
 import AdminLayout from "@/components/layout/AdminLayout";
 import TaskWorkspace from "@/components/layout/cong-viec/nhiem-vu/TaskWorkspace";
@@ -13,7 +14,7 @@ type TaskPageSearchParams = {
   overdue?: string | string[];
 };
 
-export default async function TasksPage({
+async function TaskWorkspaceFromSearchParams({
   searchParams,
 }: {
   searchParams: Promise<TaskPageSearchParams>;
@@ -29,14 +30,35 @@ export default async function TasksPage({
   };
 
   return (
+    <TaskWorkspace
+      key={JSON.stringify(initialFilters)}
+      initialFilters={initialFilters}
+    />
+  );
+}
+
+export default function TasksPage({
+  searchParams,
+}: {
+  searchParams: Promise<TaskPageSearchParams>;
+}) {
+  return (
     <AdminLayout
       title="Nhiệm vụ"
       description="Theo dõi nhiệm vụ được giao, người phụ trách và tiến độ xử lý."
     >
-      <TaskWorkspace
-        key={JSON.stringify(initialFilters)}
-        initialFilters={initialFilters}
-      />
+      <Suspense
+        fallback={
+          <div
+            role="status"
+            className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500"
+          >
+            Đang tải danh sách công việc...
+          </div>
+        }
+      >
+        <TaskWorkspaceFromSearchParams searchParams={searchParams} />
+      </Suspense>
     </AdminLayout>
   );
 }
