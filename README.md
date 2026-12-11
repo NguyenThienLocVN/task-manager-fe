@@ -65,21 +65,19 @@ from the incoming-document page. The interface loads each field's
 removes the mapping. The backend must authorize mapping updates to
 `QUAN_TRI_VIEN` and `LANH_DAO_CO_QUAN`.
 
-## Public task report
+## Task report
 
-The public report at `/bao-cao` reads the unauthenticated
-`GET /api/public/reports/tasks/by-department` endpoint. The Next.js route
-proxies this request without forwarding session cookies or access tokens.
-The report displays totals and per-department counts by status, overdue work,
-and average progress. It contains aggregate data only: confidential tasks,
-task content, and individual names are not displayed. Multi-department tasks
-are counted using each department route's status, as provided by the backend.
-The department table always includes the seven configured departments in their
-configured order; departments without matching report rows are displayed with
-zero metrics, and other departments are hidden.
-The page can filter by due-date range with `dueDateFrom` and `dueDateTo`.
-Its weekly and monthly presets run from Monday or the first day of the current
-month through today; the quarterly preset covers the full current quarter.
+The report at `/bao-cao` requires an authenticated account with the `ADMIN` or
+`LANH_DAO_CO_QUAN` role. It loads its department breakdown and summary from
+`GET /tasks/statistics/report?groupBy=department` and `GET /tasks/statistics`.
+It contains aggregate data only: confidential tasks, task content, and
+individual names are not displayed. The department table always includes the
+seven configured departments in their configured order; departments without
+matching report rows are displayed with zero metrics, and other departments
+are hidden. The page can filter by due-date range with `dueDateFrom` and
+`dueDateTo`. Its weekly and monthly presets run from Monday or the first day of
+the current month through today; the quarterly preset covers the full current
+quarter.
 
 ## Task workflows
 

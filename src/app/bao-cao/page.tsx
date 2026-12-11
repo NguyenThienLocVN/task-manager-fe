@@ -1,6 +1,5 @@
 import type { Metadata } from "next";
-import Link from "next/link";
-import { Building2 } from "lucide-react";
+import ProtectedRoute from "@/components/auth/ProtectedRoute";
 import PublicTaskReports from "./PublicTaskReports";
 
 export const metadata: Metadata = {
@@ -14,7 +13,9 @@ export default function PublicTaskReportsPage() {
     <main className="min-h-screen bg-slate-50 text-slate-900">
 
       <div className="mx-auto max-w-7xl space-y-6 px-5 py-6 sm:px-6 sm:py-6">
-        <PublicTaskReports />
+        <ProtectedRoute>
+          <PublicTaskReports />
+        </ProtectedRoute>
       </div>
 
       <footer className="border-t border-slate-200 bg-white px-5 py-6 text-center text-xs text-slate-500 sm:px-8">

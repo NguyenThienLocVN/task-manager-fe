@@ -795,9 +795,18 @@ function assignmentUserName(
 
 type TaskWorkspaceProps = {
   taskId?: string;
+  initialFilters?: {
+    status?: string;
+    statusGroup?: string;
+    departmentId?: string;
+    overdue?: string;
+  };
 };
 
-export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
+export default function TaskWorkspace({
+  taskId,
+  initialFilters,
+}: TaskWorkspaceProps) {
   const router = useRouter();
   const { hasPermission, user } = useAuth();
   const scope = getTaskScope(user);
@@ -810,7 +819,20 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
   const [documents, setDocuments] = useState<Option[]>([]);
   const [activeView, setActiveView] = useState<"all" | "mine" | "inbox">("all");
   const [keyword, setKeyword] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState(() => {
+    if (
+      initialFilters?.status &&
+      Object.hasOwn(STATUS_LABELS, initialFilters.status)
+    ) {
+      return initialFilters.status;
+    }
+    if (initialFilters?.statusGroup === "active") return "ACTIVE";
+    if (initialFilters?.overdue === "true") return "OVERDUE";
+    return "all";
+  });
+  const [departmentIdFilter, setDepartmentIdFilter] = useState(
+    initialFilters?.departmentId ?? "",
+  );
   const [userFilter, setUserFilter] = useState("all");
   const [organizationFilter, setOrganizationFilter] = useState("all");
   const [page, setPage] = useState(1);
@@ -851,9 +873,19 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
     setIsLoading(true);
     setError(null);
     try {
+      const params = new URLSearchParams();
+      if (departmentIdFilter) params.set("departmentId", departmentIdFilter);
+      if (
+        statusFilter !== "all" &&
+        statusFilter !== "ACTIVE" &&
+        statusFilter !== "OVERDUE"
+      ) {
+        params.set("status", statusFilter);
+      }
+      const query = params.size ? `?${params.toString()}` : "";
       const [allResult, mineResult, inboxResult] = await Promise.allSettled([
-        apiRequest<unknown>("/tasks"),
-        apiRequest<unknown>("/tasks/my-tasks"),
+        apiRequest<unknown>(`/tasks${query}`),
+        apiRequest<unknown>(`/tasks/my-tasks${query}`),
         apiRequest<unknown>("/tasks/workflow/my-inbox"),
       ]);
       const errors: string[] = [];
@@ -882,7 +914,7 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [departmentIdFilter, statusFilter]);
 
   const loadOptions = useCallback(async () => {
     setIsLoadingOptions(true);
@@ -927,9 +959,14 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
   useEffect(() => {
     Promise.resolve().then(() => {
       void loadTasks();
+    });
+  }, [loadTasks]);
+
+  useEffect(() => {
+    Promise.resolve().then(() => {
       void loadOptions();
     });
-  }, [loadOptions, loadTasks]);
+  }, [loadOptions]);
 
   const visibleTasks = useMemo(() => {
     const source = activeView === "inbox" ? inboxTasks : activeView === "mine" ? myTasks : tasks;
@@ -960,7 +997,14 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
           .includes(search);
       return (
         matchesSearch &&
-        (statusFilter === "all" || task.status === statusFilter) &&
+        (statusFilter === "all" ||
+          (statusFilter === "ACTIVE" &&
+            ["ASSIGNED", "IN_PROGRESS", "PENDING_REVIEW"].includes(
+              task.status,
+            )) ||
+          (statusFilter === "OVERDUE" && isOverdue(task)) ||
+          (!["ACTIVE", "OVERDUE"].includes(statusFilter) &&
+            task.status === statusFilter)) &&
         (userFilter === "all" || task.responsibleUserId === userFilter) &&
         (organizationFilter === "all" || task.organizationId === organizationFilter)
       );
@@ -1645,6 +1689,8 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
           </label>
           <select className={inputClass} value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setPage(1); }} aria-label="Lọc trạng thái">
             <option value="all">Tất cả trạng thái</option>
+            <option value="ACTIVE">Đang xử lý</option>
+            <option value="OVERDUE">Quá hạn</option>
             {Object.entries(STATUS_LABELS).map(([status, label]) => <option key={status} value={status}>{label}</option>)}
           </select>
           <select className={inputClass} value={userFilter} onChange={(event) => { setUserFilter(event.target.value); setPage(1); }} aria-label="Lọc người phụ trách">
@@ -1656,6 +1702,27 @@ export default function TaskWorkspace({ taskId }: TaskWorkspaceProps) {
             {organizations.map((organization) => <option key={organization.id} value={organization.id}>{organization.name}</option>)}
           </select>
         </div>
+        {departmentIdFilter && (
+          <div className="flex items-center justify-between gap-3 border-b border-slate-100 py-2 text-sm">
+            <span className="text-slate-600">
+              Đang lọc phòng ban:{" "}
+              <strong className="text-slate-900">
+                {departments.find(({ id }) => id === departmentIdFilter)?.name ??
+                  departmentIdFilter}
+              </strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setDepartmentIdFilter("");
+                setPage(1);
+              }}
+              className="shrink-0 font-semibold text-blue-700 hover:underline"
+            >
+              Xóa lọc
+            </button>
+          </div>
+        )}
         {error && <div className="my-4 flex gap-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800"><AlertCircle className="h-5 w-5 shrink-0" /><span className="flex-1">{error}</span><button type="button" className="font-semibold underline" onClick={() => void loadTasks()}>Thử lại</button></div>}
         <div className="overflow-x-auto">
           <table className="w-full min-w-[1000px] text-left text-sm">

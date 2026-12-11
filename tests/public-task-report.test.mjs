@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mergeDepartmentReportRows } from "../src/lib/public-task-report.ts";
+import {
+  buildReportTaskHref,
+  mergeDepartmentReportRows,
+} from "../src/lib/public-task-report.ts";
 
 const expectedDepartments = [
   "Công an phường",
@@ -59,4 +62,59 @@ test("orders the seven departments, combines their report rows, and hides others
   assert.equal(rows[0].averageProgress, 140 / 3);
   assert.equal(rows[1].total, 4);
   assert.equal(rows[2].total, 0);
+});
+
+test("matches the alternate spelling of Văn hóa in API department names", () => {
+  const rows = mergeDepartmentReportRows([
+    reportRow("Phòng Văn hoá - Xã hội", { total: 3, completed: 2 }),
+  ]);
+
+  assert.equal(rows[2].departmentName, "Phòng Văn hóa - Xã hội");
+  assert.equal(rows[2].total, 3);
+  assert.equal(rows[2].completed, 2);
+});
+
+test("preserves department IDs for department-specific task links", () => {
+  const rows = mergeDepartmentReportRows([
+    reportRow("Phòng Kinh tế, Hạ tầng và Đô thị", {
+      departmentId: "department-uuid",
+    }),
+  ]);
+
+  assert.equal(rows[3].departmentId, "department-uuid");
+});
+
+test("builds a task link with status and department filters together", () => {
+  const href = buildReportTaskHref({
+    status: "COMPLETED",
+    departmentId: "department-uuid",
+  });
+  const url = new URL(href, "https://example.test");
+
+  assert.equal(url.pathname, "/quan-tri/cong-viec/nhiem-vu");
+  assert.equal(url.searchParams.get("status"), "COMPLETED");
+  assert.equal(url.searchParams.get("departmentId"), "department-uuid");
+});
+
+test("keeps grouped active and overdue links out of the API status filter", () => {
+  const active = new URL(
+    buildReportTaskHref({
+      statusGroup: "active",
+      departmentId: "department-uuid",
+    }),
+    "https://example.test",
+  );
+  const overdue = new URL(
+    buildReportTaskHref({
+      overdue: true,
+      departmentId: "department-uuid",
+    }),
+    "https://example.test",
+  );
+
+  assert.equal(active.searchParams.get("statusGroup"), "active");
+  assert.equal(active.searchParams.get("status"), null);
+  assert.equal(overdue.searchParams.get("overdue"), "true");
+  assert.equal(overdue.searchParams.get("status"), null);
+  assert.equal(overdue.searchParams.get("departmentId"), "department-uuid");
 });

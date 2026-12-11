@@ -1,6 +1,7 @@
 export type DepartmentReportRow = {
   organizationName: string;
   departmentName: string;
+  departmentId: string | null;
   total: number;
   new: number;
   assigned: number;
@@ -34,8 +35,30 @@ const EMPTY_METRICS = {
   averageProgress: 0,
 };
 
+export type ReportTaskLinkFilters = {
+  departmentId?: string | null;
+  status?: string;
+  statusGroup?: string;
+  overdue?: boolean;
+};
+
+export function buildReportTaskHref(
+  filters: ReportTaskLinkFilters,
+): string {
+  const params = new URLSearchParams();
+  if (filters.status) params.set("status", filters.status);
+  if (filters.statusGroup) params.set("statusGroup", filters.statusGroup);
+  if (filters.overdue) params.set("overdue", "true");
+  if (filters.departmentId) params.set("departmentId", filters.departmentId);
+  return `/quan-tri/cong-viec/nhiem-vu?${params.toString()}`;
+}
+
 function normalizeDepartmentName(name: string) {
-  return name.trim().toLocaleLowerCase("vi-VN");
+  return name
+    .trim()
+    .normalize("NFC")
+    .toLocaleLowerCase("vi-VN")
+    .replaceAll("hoá", "hóa");
 }
 
 export function mergeDepartmentReportRows(
@@ -51,6 +74,8 @@ export function mergeDepartmentReportRows(
     return {
       organizationName: matchingRows[0]?.organizationName ?? "",
       departmentName,
+      departmentId:
+        matchingRows.find((row) => row.departmentId)?.departmentId ?? null,
       total,
       new: matchingRows.reduce((sum, row) => sum + row.new, 0),
       assigned: matchingRows.reduce((sum, row) => sum + row.assigned, 0),

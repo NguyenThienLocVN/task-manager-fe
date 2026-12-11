@@ -69,7 +69,7 @@ const menus: {
       },
       {
         label: "Báo cáo",
-        href: "/quan-tri/bao-cao",
+        href: "/bao-cao",
         icon: BarChart3,
         permission: "REPORT_VIEW",
       },
@@ -182,6 +182,7 @@ export default function AdminLayout({
   const pathname = usePathname();
   const { user, hasPermission, logout } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarExpanded, setSidebarExpanded] = useState(true);
   const [roleLabels, setRoleLabels] = useState<Record<string, string>>({});
   const [roleLabelsError, setRoleLabelsError] = useState(false);
   const [isLoadingRoleLabels, setIsLoadingRoleLabels] = useState(true);
@@ -349,23 +350,31 @@ export default function AdminLayout({
       {/* Sidebar */}
       <aside
         id="admin-navigation"
-        className={`admin-sidebar fixed inset-y-0 left-0 z-50 flex w-72 flex-col transition-[transform,visibility] duration-300 ease-in-out motion-reduce:transition-none lg:visible lg:translate-x-0 lg:delay-0 lg:z-auto ${
+        className={`admin-sidebar fixed inset-y-0 left-0 z-50 flex flex-col transition-[width,transform,visibility] duration-300 ease-in-out motion-reduce:transition-none lg:visible lg:translate-x-0 lg:delay-0 lg:z-auto ${
+          sidebarExpanded ? "w-72" : "w-72 lg:w-20"
+        } ${
           mobileMenuOpen
             ? "visible translate-x-0 [transition-delay:0ms,0ms]"
             : "invisible -translate-x-full [transition-delay:0ms,300ms]"
         }`}
       >
-        <div className="flex h-20 items-center border-b border-white/15 px-6">
+        <div
+          className={`flex h-20 items-center border-b border-white/15 ${
+            sidebarExpanded ? "px-6" : "px-6 lg:px-4"
+          }`}
+        >
           <Link
             href="/quan-tri"
             onClick={() => setMobileMenuOpen(false)}
-            className="flex items-center gap-3"
+            className={`flex items-center gap-3 ${
+              sidebarExpanded ? "" : "lg:justify-center"
+            }`}
           >
             <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/15 text-white">
               <Image src="/logo_dong_nai.png" alt="Logo Đồng Nai" width={128} height={145} className="h-9 w-auto object-contain" />
             </div>
 
-            <div>
+            <div className={sidebarExpanded ? "" : "lg:hidden"}>
               <div className="font-bold tracking-wide text-white">
                 UBND P. Tân Khai
               </div>
@@ -378,7 +387,9 @@ export default function AdminLayout({
 
         <nav
           aria-label="Menu quản trị"
-          className="flex-1 space-y-5 overflow-y-auto px-4 py-6"
+          className={`flex-1 overflow-y-auto px-4 py-6 ${
+            sidebarExpanded ? "space-y-5" : "space-y-5 lg:space-y-3"
+          }`}
         >
           {menus.map((menu) => {
             const visibleItems = menu.items.filter(
@@ -392,7 +403,11 @@ export default function AdminLayout({
             return (
               <div key={menu.label ?? menu.items[0].href}>
                 {menu.label && (
-                  <h2 className="mb-2 px-4 text-xs font-semibold uppercase tracking-wider text-white">
+                  <h2
+                    className={`mb-2 px-4 text-xs font-semibold uppercase tracking-wider text-white ${
+                      sidebarExpanded ? "" : "lg:sr-only"
+                    }`}
+                  >
                     {menu.label}
                   </h2>
                 )}
@@ -409,13 +424,19 @@ export default function AdminLayout({
                         key={item.href}
                         href={item.href}
                         onClick={() => setMobileMenuOpen(false)}
+                        aria-label={item.label}
                         aria-current={active ? "page" : undefined}
+                        title={sidebarExpanded ? undefined : item.label}
                         className={`admin-menu-link flex items-center gap-3 rounded-xl px-4 py-3 text-sm font-medium transition ${
+                          sidebarExpanded ? "" : "lg:justify-center lg:px-0"
+                        } ${
                           active ? "admin-menu-link-active" : ""
                         }`}
                       >
                         <Icon className="h-5 w-5" />
-                        <span className="flex-1">{item.label}</span>
+                        <span className={sidebarExpanded ? "flex-1" : "flex-1 lg:hidden"}>
+                          {item.label}
+                        </span>
                         {item.href === "/quan-tri/thong-bao" &&
                           notificationUnread !== null &&
                           notificationUnread > 0 && (
@@ -426,7 +447,9 @@ export default function AdminLayout({
                               {notificationUnread > 99 ? "99+" : notificationUnread}
                             </span>
                           )}
-                        {active && <ChevronRight className="h-4 w-4" />}
+                        {active && sidebarExpanded && (
+                          <ChevronRight className="h-4 w-4" />
+                        )}
                       </Link>
                     );
                   })}
@@ -437,14 +460,22 @@ export default function AdminLayout({
         </nav>
 
         <div className="border-t border-white/15 p-4">
-          <div className="text-xs text-center text-blue-200">
+          <div
+            className={`text-center text-xs text-blue-200 ${
+              sidebarExpanded ? "" : "lg:hidden"
+            }`}
+          >
               © 2026 | All rights reserved.
             </div>
         </div>
       </aside>
 
       {/* Main */}
-      <div className="lg:pl-72">
+      <div
+        className={`transition-[padding] duration-300 motion-reduce:transition-none ${
+          sidebarExpanded ? "lg:pl-72" : "lg:pl-20"
+        }`}
+      >
         {/* Header */}
         <header className="sticky top-0 z-30 flex h-20 items-center justify-between border-b border-slate-200 bg-white/95 px-5 backdrop-blur lg:px-8">
           <div className="flex items-center gap-4">
@@ -461,6 +492,21 @@ export default function AdminLayout({
               ) : (
                 <Menu className="h-6 w-6" />
               )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSidebarExpanded((expanded) => !expanded)}
+              aria-label={sidebarExpanded ? "Thu gọn menu" : "Mở rộng menu"}
+              aria-expanded={sidebarExpanded}
+              aria-controls="admin-navigation"
+              title={sidebarExpanded ? "Thu gọn menu" : "Mở rộng menu"}
+              className="hidden rounded-lg p-2 text-slate-500 hover:bg-slate-100 lg:inline-flex"
+            >
+              <ChevronRight
+                className={`h-5 w-5 transition-transform ${
+                  sidebarExpanded ? "rotate-180" : ""
+                }`}
+              />
             </button>
 
             <div>

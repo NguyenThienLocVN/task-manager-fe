@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   Shield,
@@ -17,9 +17,14 @@ import {
   ResponsiveContainer,
   Tooltip,
 } from "recharts";
+import Link from "next/link";
+import { useAuth } from "@/context/AuthContext";
+import { apiRequest } from "@/lib/auth/api";
 import {
+  buildReportTaskHref,
   mergeDepartmentReportRows,
   type DepartmentReportRow,
+  type ReportTaskLinkFilters,
 } from "@/lib/public-task-report";
 
 type ReportRow = DepartmentReportRow;
@@ -43,6 +48,12 @@ type DueDateRange = {
 
 type DateFilterPreset = "all" | "week" | "month" | "quarter" | "custom";
 
+type ReportStatistics = {
+  total: number | null;
+  overdue: number | null;
+  counts: Partial<Record<keyof typeof STATUS_FIELDS, number>>;
+};
+
 const EMPTY_TOTALS: ReportTotals = {
   total: 0,
   new: 0,
@@ -52,6 +63,12 @@ const EMPTY_TOTALS: ReportTotals = {
   completed: 0,
   cancelled: 0,
   overdue: 0,
+};
+
+const EMPTY_STATISTICS: ReportStatistics = {
+  total: null,
+  overdue: null,
+  counts: {},
 };
 
 const STATUS_FIELDS = {
@@ -128,16 +145,19 @@ const SUMMARY_CARDS = [
     label: "Đang xử lý",
     icon: Clock3,
     color: "bg-violet-50 text-violet-700",
+    href: buildReportTaskHref({ statusGroup: "active" }),
   },
   {
     label: "Quá hạn",
     icon: AlertTriangle,
     color: "bg-rose-50 text-rose-700",
+    href: buildReportTaskHref({ overdue: true }),
   },
   {
     label: "Đã hoàn thành",
     icon: CheckCircle2,
     color: "bg-emerald-50 text-emerald-700",
+    href: buildReportTaskHref({ status: "COMPLETED" }),
   },
 ];
 
@@ -253,6 +273,9 @@ function normalizeReportRow(
 
   const department = asRecord(record.department);
   const organization = asRecord(record.organization);
+  const departmentId = read(record, "departmentId", "department_id") ??
+    read(record, "groupId", "group_id") ??
+    department?.id;
   const statusCounts = asRecord(
     read(record, "statusCounts", "status_counts", "byStatus", "by_status", "counts"),
   );
@@ -302,6 +325,10 @@ function normalizeReportRow(
       ) ||
       text(record.name) ||
       "Chưa xác định phòng ban",
+    departmentId:
+      typeof departmentId === "string" || typeof departmentId === "number"
+        ? String(departmentId)
+        : null,
     total,
     ...statusValues,
     overdue:
@@ -324,6 +351,35 @@ function normalizeReport(value: unknown): ReportRow[] {
   return rows;
 }
 
+function normalizeStatistics(value: unknown): ReportStatistics {
+  const envelope = asRecord(value);
+  const payload = envelope && "data" in envelope ? envelope.data : value;
+  const root = asRecord(payload);
+  if (!root) throw new Error("API thống kê không trả về dữ liệu hợp lệ.");
+  const nested =
+    asRecord(root.byStatus) ??
+    asRecord(root.by_status) ??
+    asRecord(root.statusCounts) ??
+    asRecord(root.status_counts) ??
+    asRecord(root.statistics) ??
+    root;
+
+  return {
+    total: findNumber(root, null, ["total", "totalTasks", "total_tasks"]),
+    overdue: findNumber(root, nested, [
+      "overdue",
+      "overdueCount",
+      "overdue_count",
+    ]),
+    counts: Object.fromEntries(
+      Object.entries(STATUS_FIELDS).flatMap(([status, aliases]) => {
+        const value = findNumber(nested, null, aliases);
+        return value === null ? [] : [[status, value]];
+      }),
+    ) as ReportStatistics["counts"],
+  };
+}
+
 function errorMessage(value: unknown, fallback: string): string {
   if (value instanceof Error) return value.message;
   return fallback;
@@ -331,6 +387,37 @@ function errorMessage(value: unknown, fallback: string): string {
 
 function formatNumber(value: number): string {
   return value.toLocaleString("vi-VN");
+}
+
+function DepartmentTaskLink({
+  row,
+  filters,
+  label,
+  className,
+  children,
+}: {
+  row: ReportRow;
+  filters: Omit<ReportTaskLinkFilters, "departmentId">;
+  label: string;
+  className: string;
+  children: ReactNode;
+}) {
+  if (!row.departmentId) {
+    return <span className={className}>{children}</span>;
+  }
+
+  return (
+    <Link
+      href={buildReportTaskHref({
+        ...filters,
+        departmentId: row.departmentId,
+      })}
+      aria-label={label}
+      className={`${className} underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700`}
+    >
+      {children}
+    </Link>
+  );
 }
 
 function formatDateInput(date: Date): string {
@@ -371,7 +458,12 @@ function presetButtonClass(isActive: boolean): string {
 }
 
 export default function PublicTaskReports() {
+  const { hasRole } = useAuth();
+  const canAccessReport =
+    hasRole("LANH_DAO_CO_QUAN") || hasRole("ADMIN");
   const [rows, setRows] = useState<ReportRow[]>([]);
+  const [statistics, setStatistics] =
+    useState<ReportStatistics>(EMPTY_STATISTICS);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
@@ -385,48 +477,90 @@ export default function PublicTaskReports() {
     signal?: AbortSignal,
     dateRange: DueDateRange = { from: "", to: "" },
   ) => {
+    if (!canAccessReport) return;
     setIsLoading(true);
     setError(null);
     try {
       const params = new URLSearchParams();
       if (dateRange.from) params.set("dueDateFrom", dateRange.from);
       if (dateRange.to) params.set("dueDateTo", dateRange.to);
+      const reportParams = new URLSearchParams(params);
+      reportParams.set("groupBy", "department");
       const query = params.size ? `?${params.toString()}` : "";
-      const response = await fetch(
-        `/api/public/reports/tasks/by-department${query}`,
-        {
-        method: "GET",
-        cache: "no-store",
-        credentials: "omit",
-        signal,
-        },
-      );
-      if (!response.ok) {
-        const body: unknown = await response.json().catch(() => null);
-        const record = asRecord(body);
-        throw new Error(
-          text(record?.message) ||
-            `Không tải được báo cáo công việc (${response.status}).`,
+      const [reportResult, statisticsResult] = await Promise.allSettled([
+        apiRequest<unknown>(
+          `/tasks/statistics/report?${reportParams.toString()}`,
+          { signal },
+        ),
+        apiRequest<unknown>(`/tasks/statistics${query}`, { signal }),
+      ]);
+      if (signal?.aborted) return;
+
+      const failures: string[] = [];
+      if (reportResult.status === "fulfilled") {
+        try {
+          setRows(
+            mergeDepartmentReportRows(normalizeReport(reportResult.value)),
+          );
+        } catch (normalizationError) {
+          setRows([]);
+          failures.push(
+            errorMessage(
+              normalizationError,
+              "Không đọc được báo cáo theo phòng ban.",
+            ),
+          );
+        }
+      } else {
+        setRows([]);
+        failures.push(
+          errorMessage(
+            reportResult.reason,
+            "Không tải được báo cáo theo phòng ban.",
+          ),
         );
       }
-      const data: unknown = await response.json();
-      const reportRows = mergeDepartmentReportRows(normalizeReport(data));
+
+      if (statisticsResult.status === "fulfilled") {
+        try {
+          setStatistics(normalizeStatistics(statisticsResult.value));
+        } catch (normalizationError) {
+          setStatistics(EMPTY_STATISTICS);
+          failures.push(
+            errorMessage(
+              normalizationError,
+              "Không đọc được thống kê tổng quan.",
+            ),
+          );
+        }
+      } else {
+        setStatistics(EMPTY_STATISTICS);
+        failures.push(
+          errorMessage(
+            statisticsResult.reason,
+            "Không tải được thống kê tổng quan.",
+          ),
+        );
+      }
+
+      setError(failures.length ? failures.join(" ") : null);
       if (!signal?.aborted) {
-        setRows(reportRows);
         setLastUpdated(new Date());
       }
     } catch (loadError) {
       if (signal?.aborted) return;
       setRows([]);
+      setStatistics(EMPTY_STATISTICS);
       setError(
-        errorMessage(loadError, "Không thể tải dữ liệu báo cáo công khai."),
+        errorMessage(loadError, "Không thể tải dữ liệu báo cáo."),
       );
     } finally {
       if (!signal?.aborted) setIsLoading(false);
     }
-  }, []);
+  }, [canAccessReport]);
 
   useEffect(() => {
+    if (!canAccessReport) return;
     const controller = new AbortController();
     const timeout = window.setTimeout(
       () => void loadReport(controller.signal),
@@ -436,9 +570,9 @@ export default function PublicTaskReports() {
       window.clearTimeout(timeout);
       controller.abort();
     };
-  }, [loadReport]);
+  }, [canAccessReport, loadReport]);
 
-  const totals = rows.reduce<ReportTotals>(
+  const rowTotals = rows.reduce<ReportTotals>(
     (result, row) => ({
       total: result.total + row.total,
       new: result.new + row.new,
@@ -451,6 +585,16 @@ export default function PublicTaskReports() {
     }),
     EMPTY_TOTALS,
   );
+  const totals: ReportTotals = {
+    total: statistics.total ?? rowTotals.total,
+    new: statistics.counts.new ?? rowTotals.new,
+    assigned: statistics.counts.assigned ?? rowTotals.assigned,
+    inProgress: statistics.counts.inProgress ?? rowTotals.inProgress,
+    pendingReview: statistics.counts.pendingReview ?? rowTotals.pendingReview,
+    completed: statistics.counts.completed ?? rowTotals.completed,
+    cancelled: statistics.counts.cancelled ?? rowTotals.cancelled,
+    overdue: statistics.overdue ?? rowTotals.overdue,
+  };
   const active = totals.assigned + totals.inProgress + totals.pendingReview;
   const statusChartData = Object.entries(STATUS_LABELS).map(
     ([status, label]) => ({
@@ -492,6 +636,24 @@ export default function PublicTaskReports() {
     setDateFilterError(null);
     void loadReport();
   };
+
+  if (!canAccessReport) {
+    return (
+      <section
+        role="alert"
+        className="mx-auto flex max-w-2xl items-start gap-4 rounded-2xl border border-amber-200 bg-amber-50 p-6 text-amber-950"
+      >
+        <AlertTriangle className="mt-0.5 h-6 w-6 shrink-0 text-amber-700" />
+        <div>
+          <h1 className="font-bold">Không có quyền truy cập báo cáo</h1>
+          <p className="mt-2 text-sm leading-6">
+            Chỉ tài khoản có vai trò ADMIN hoặc Lãnh đạo cơ quan mới được xem
+            báo cáo này.
+          </p>
+        </div>
+      </section>
+    );
+  }
 
   return (
     <>
@@ -650,13 +812,10 @@ export default function PublicTaskReports() {
         aria-label="Các chỉ số tổng quan"
         className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"
       >
-        {SUMMARY_CARDS.map(({ label, icon: Icon, color }, index) => {
+        {SUMMARY_CARDS.map(({ label, icon: Icon, color, href }, index) => {
           const value = [totals.total, active, totals.overdue, totals.completed][index];
-          return (
-            <article
-              key={label}
-              className="flex items-center gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
-            >
+          const cardContent = (
+            <>
               <span
                 className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${color}`}
               >
@@ -674,7 +833,26 @@ export default function PublicTaskReports() {
                   )}
                 </p>
               </div>
-            </article>
+            </>
+          );
+          const cardClassName =
+            "flex items-center gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm";
+
+          return (
+            href ? (
+              <Link
+                key={label}
+                href={href}
+                aria-label={`Xem danh sách công việc: ${label}`}
+                className={`${cardClassName} transition hover:border-blue-300 hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700`}
+              >
+                {cardContent}
+              </Link>
+            ) : (
+              <article key={label} className={cardClassName}>
+                {cardContent}
+              </article>
+            )
           );
         })}
       </section>
@@ -740,23 +918,40 @@ export default function PublicTaskReports() {
                         {formatNumber(row.total)}
                       </td>
                       <td className="px-4 py-4 text-right text-slate-600">
-                        {formatNumber(
-                          row.assigned + row.inProgress + row.pendingReview,
-                        )}
-                      </td>
-                      <td className="px-4 py-4 text-right text-emerald-700">
-                        {formatNumber(row.completed)}
+                        <DepartmentTaskLink
+                          row={row}
+                          filters={{ statusGroup: "active" }}
+                          label={`Xem công việc đang xử lý của ${row.departmentName}`}
+                          className="rounded font-medium text-blue-700"
+                        >
+                          {formatNumber(
+                            row.assigned + row.inProgress + row.pendingReview,
+                          )}
+                        </DepartmentTaskLink>
                       </td>
                       <td className="px-4 py-4 text-right">
-                        <span
-                          className={
+                        <DepartmentTaskLink
+                          row={row}
+                          filters={{ status: "COMPLETED" }}
+                          label={`Xem công việc đã hoàn thành của ${row.departmentName}`}
+                          className="rounded text-emerald-700"
+                        >
+                          {formatNumber(row.completed)}
+                        </DepartmentTaskLink>
+                      </td>
+                      <td className="px-4 py-4 text-right">
+                        <DepartmentTaskLink
+                          row={row}
+                          filters={{ overdue: true }}
+                          label={`Xem công việc quá hạn của ${row.departmentName}`}
+                          className={`rounded ${
                             row.overdue
                               ? "font-semibold text-rose-700"
                               : "text-slate-600"
-                          }
+                          }`}
                         >
                           {formatNumber(row.overdue)}
-                        </span>
+                        </DepartmentTaskLink>
                       </td>
                       <td className="px-5 py-4">
                         <div className="flex min-w-28 items-center gap-2">
