@@ -21,6 +21,12 @@ export default async function TasksPage({
   const params = await searchParams;
   const singleValue = (value: string | string[] | undefined) =>
     typeof value === "string" ? value : undefined;
+  const initialFilters = {
+    status: singleValue(params.status),
+    statusGroup: singleValue(params.statusGroup),
+    departmentId: singleValue(params.departmentId),
+    overdue: singleValue(params.overdue),
+  };
 
   return (
     <AdminLayout
@@ -28,12 +34,8 @@ export default async function TasksPage({
       description="Theo dõi nhiệm vụ được giao, người phụ trách và tiến độ xử lý."
     >
       <TaskWorkspace
-        initialFilters={{
-          status: singleValue(params.status),
-          statusGroup: singleValue(params.statusGroup),
-          departmentId: singleValue(params.departmentId),
-          overdue: singleValue(params.overdue),
-        }}
+        key={JSON.stringify(initialFilters)}
+        initialFilters={initialFilters}
       />
     </AdminLayout>
   );
