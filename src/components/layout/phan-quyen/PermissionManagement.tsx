@@ -3,6 +3,7 @@
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, CheckCircle2, Info, Pencil, Plus, Power, Search, ShieldCheck, Trash2, X, XCircle } from "lucide-react";
 import { apiRequest as requestApi, ApiError } from "@/lib/auth/api";
+import TaskDeletePermissionSection from "@/components/layout/phan-quyen/TaskDeletePermissionSection";
 
 type Permission = {
   id: string;
@@ -596,6 +597,8 @@ export default function PermissionManagement() {
           </button>
         </div>
       )}
+
+      <TaskDeletePermissionSection />
 
       <section className="mb-6 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="flex flex-col gap-4 border-b border-slate-200 p-5 lg:flex-row lg:items-end lg:justify-between">
