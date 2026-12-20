@@ -121,12 +121,30 @@ can complete the shared task independently of the routes, so its average
 progress may remain below 100% and unfinished routes can still be processed.
 Legacy tasks retain their existing workflow without `routeId`.
 
-The reminder button is shown to users with `TASK_SEND_NOTI` who are department
-leaders, organization leaders, or the task's assigning user. A shared task
-requires a selected route with a responsible user before a reminder can be sent.
+The legacy email reminder is shown to users with `TASK_SEND_NOTI` who are
+department leaders, organization leaders, or the task's assigning user. The
+separate **GỬI CẢNH BÁO** action is available in the task list and details to
+active, unlocked organization and department leaders. Organization leaders can
+alert the current responsible user or a department leader; department leaders
+can alert the responsible specialist in their department. Both internal
+notifications and email are supported. For shared tasks, select a pending or
+accepted route so the recipient is matched to that route. Alert history displays
+delivery statuses; do not blindly retry alerts whose status is `PENDING`.
+
+The backend authorizes alert sending and history access for active accounts
+with either the `LANH_DAO_CO_QUAN` or `LANH_DAO_PHONG` role, verifying roles
+from the database. Department leaders can alert only the responsible
+`CHUYEN_VIEN` in their department; organization leaders can also alert a
+department leader. The backend remains responsible for validating task, route,
+recipient role and department membership; frontend filtering is only for
+presenting eligible choices.
+
+Apply `database/migrations/20261218_task_alerts.sql` before deploying this
+feature, and grant the backend role `SELECT, INSERT, UPDATE, DELETE` on
+`public.task_alerts` if the migration uses a different role.
 
 The task workflow tests can be run with Node.js 22.18 or newer:
-`node --test tests/task-route-selection.test.mjs tests/task-departments.test.mjs tests/task-reminder.test.mjs tests/task-source.test.mjs`.
+`node --test tests/task-route-selection.test.mjs tests/task-departments.test.mjs tests/task-reminder.test.mjs tests/task-alerts.test.mjs tests/task-source.test.mjs`.
 
 ## System guide
 

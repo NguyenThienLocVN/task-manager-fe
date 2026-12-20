@@ -1,8 +1,8 @@
 "use client";
 
-import { FormEvent, type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
-import { AlertCircle, AlertTriangle, ArrowLeft, ArrowRight, Check, CheckCircle2, ClipboardList, Clock3, Download, FileText, Inbox, LoaderCircle, MailWarning, MessageSquare, Plus, Search, ShieldAlert, Trash2, Upload, UserRound, UsersRound, X } from "lucide-react";
-import { useRouter } from "next/navigation";
+import { FormEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertCircle, AlertTriangle, ArrowLeft, ArrowRight, Check, CheckCircle2, ClipboardList, Clock3, Download, FileText, Inbox, LoaderCircle, MailWarning, MessageSquare, Plus, Search, Send, ShieldAlert, Trash2, Upload, UserRound, UsersRound, X } from "lucide-react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { filterTasksByScope, getTaskScope } from "@/lib/auth/task-scope";
 import { apiRequest } from "@/lib/auth/api";
@@ -13,6 +13,15 @@ import { buildTaskFilterQuery } from "@/lib/task-filter-query";
 import { departmentAssignment, departmentRoleLabel } from "@/lib/task-departments";
 import { loadIncomingDocumentItems } from "@/lib/document-page";
 import { TASK_FILE_ACCEPT, taskCreateBody, taskFileError } from "@/lib/task-source";
+import {
+  canSendTaskAlerts,
+  getTaskAlertRecipients,
+  hasTaskAlertRole,
+  readTaskAlertAttemptCount,
+  readTaskAlertAttemptNumber,
+  readTaskAlertSentCount,
+  type TaskAlertRecipientType,
+} from "@/lib/task-alerts";
 import FilePreviewModal, { type PreviewFile } from "@/components/common/FilePreviewModal";
 
 type TaskStatus =
@@ -22,6 +31,7 @@ type TaskStatus =
   | "PENDING_REVIEW"
   | "COMPLETED"
   | "CANCELLED";
+type TaskSummaryFilter = "all" | "active" | "overdue" | "completed";
 type Task = {
   id: string;
   code: string;
@@ -48,6 +58,7 @@ type Task = {
   isMultiDepartment: boolean;
   isImportant: boolean;
   isConfidential: boolean;
+  alertCount: number;
 };
 type TaskResultFile = {
   id: string;
@@ -56,7 +67,15 @@ type TaskResultFile = {
   downloadUrl: string;
   routeId: string;
 };
-type Option = { id: string; name: string; departmentId?: string; organizationId?: string; isActive?: boolean; previewName?: string; filename?: string; processingType?: "NEEDS_PROCESSING" | "READ_ONLY" };
+type Option = { id: string; name: string; departmentId?: string; organizationId?: string; isActive?: boolean; isLocked?: boolean; email?: string; roles?: string[]; previewName?: string; filename?: string; processingType?: "NEEDS_PROCESSING" | "READ_ONLY" };
+type TaskAlertMethod = "IN_APP" | "EMAIL";
+type TaskAlertHistory = {
+  items: Record<string, unknown>[];
+  total: number;
+  sent: number;
+  failed: number;
+  pending: number;
+};
 type TaskForm = {
   title: string;
   description: string;
@@ -264,6 +283,7 @@ function normalizeTask(value: unknown): Task {
     isMultiDepartment: item.isMultiDepartment === true || item.is_multi_department === true,
     isImportant: item.isImportant === true || item.is_important === true,
     isConfidential: item.isConfidential === true || item.is_confidential === true,
+    alertCount: readTaskAlertAttemptCount(item) ?? 0,
   };
 }
 
@@ -295,6 +315,26 @@ function normalizeOption(value: unknown, kind: "user" | "department" | "organiza
   if (!item || (typeof item.id !== "string" && typeof item.id !== "number")) return null;
   const department = record(item.department);
   const organization = record(item.organization);
+  const rawRoles = item.roles ?? item.userRoles ?? item.user_roles;
+  const roles = Array.isArray(rawRoles)
+    ? [...new Set(rawRoles.flatMap((role) => {
+        if (typeof role === "string") return [role];
+        const roleRecord = record(role);
+        const nestedRole = roleRecord && record(roleRecord.role);
+        return [
+          roleRecord?.code,
+          roleRecord?.roleCode,
+          roleRecord?.role_code,
+          roleRecord?.name,
+          roleRecord?.roleName,
+          roleRecord?.role_name,
+          nestedRole?.code,
+          nestedRole?.name,
+        ].map(text).filter(Boolean);
+      }))]
+    : [];
+  const active = read(item, "isActive", "is_active");
+  const locked = read(item, "isLocked", "is_locked");
   const name =
     kind === "user"
       ? item.fullName ?? item.full_name ?? item.name ?? item.username
@@ -307,7 +347,9 @@ function normalizeOption(value: unknown, kind: "user" | "department" | "organiza
       : name,
     departmentId: text(read(item, "departmentId", "department_id") ?? department?.id),
     organizationId: text(read(item, "organizationId", "organization_id") ?? organization?.id),
-    isActive: item.isActive !== false && item.is_active !== false,
+    isActive: active !== false && active !== 0,
+    isLocked: locked === true || locked === 1,
+    ...(kind === "user" ? { email: text(item.email), roles } : {}),
     ...(kind === "document" ? {
       processingType:
         read(item, "processingType", "processing_type") === "READ_ONLY"
@@ -765,6 +807,15 @@ function currentTaskRoute(
   );
 }
 
+function routeResponsibleUserId(route: Record<string, unknown> | null): string {
+  const responsibleUser = record(
+    route?.responsibleUser ?? route?.responsible_user,
+  );
+  return text(
+    route ? read(route, "responsibleUserId", "responsible_user_id") : "",
+  ) || text(responsibleUser?.id);
+}
+
 function assignmentUserId(value: Record<string, unknown>): string {
   const user = record(value.user);
   return text(read(value, "userId", "user_id") ?? user?.id);
@@ -801,7 +852,9 @@ export default function TaskWorkspace({
   taskId,
   initialFilters,
 }: TaskWorkspaceProps) {
+  const pathname = usePathname();
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { hasPermission, user } = useAuth();
   const scope = getTaskScope(user);
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -866,6 +919,28 @@ export default function TaskWorkspace({
   const [delegateUserId, setDelegateUserId] = useState("");
   const [activeAction, setActiveAction] = useState<string | null>(null);
   const [selectedRouteId, setSelectedRouteId] = useState("");
+  const [showTaskAlerts, setShowTaskAlerts] = useState(false);
+  const pendingAlertTaskId = useRef<string | null>(null);
+  const [suppressTaskDetailDialog, setSuppressTaskDetailDialog] =
+    useState(false);
+  const [alertRecipientType, setAlertRecipientType] =
+    useState<TaskAlertRecipientType>("RESPONSIBLE");
+  const [alertMethod, setAlertMethod] = useState<TaskAlertMethod>("IN_APP");
+  const [alertRecipientId, setAlertRecipientId] = useState("");
+  const [alertRouteId, setAlertRouteId] = useState("");
+  const [alertMessage, setAlertMessage] = useState("");
+  const [alertSubmitting, setAlertSubmitting] = useState(false);
+  const [alertHistory, setAlertHistory] = useState<TaskAlertHistory>({
+    items: [],
+    total: 0,
+    sent: 0,
+    failed: 0,
+    pending: 0,
+  });
+  const [alertHistoryPage, setAlertHistoryPage] = useState(1);
+  const [alertHistoryRefresh, setAlertHistoryRefresh] = useState(0);
+  const [alertHistoryLoading, setAlertHistoryLoading] = useState(false);
+  const [alertHistoryError, setAlertHistoryError] = useState<string | null>(null);
 
   const loadTasks = useCallback(async () => {
     setIsLoading(true);
@@ -1589,7 +1664,7 @@ export default function TaskWorkspace({
       )
     : undefined;
   const responsibleUserId = detail?.task.isMultiDepartment
-    ? text(taskRoute && read(taskRoute, "responsibleUserId", "responsible_user_id"))
+    ? routeResponsibleUserId(taskRoute)
     : detail?.task.responsibleUserId ||
     (currentResponsibleAssignment
       ? assignmentUserId(currentResponsibleAssignment)
@@ -1617,8 +1692,326 @@ export default function TaskWorkspace({
   const isIssuer = isAssigningUser || Boolean(user?.id && detail?.task.createdById === String(user.id));
   const isResponsible = Boolean(user?.id && responsibleUserId === String(user.id));
   const canRemind = canSendTaskReminder(hasPermission("TASK_SEND_NOTI"), userRoles, isAssigningUser);
+  const canSendAlerts = canSendTaskAlerts(userRoles, user?.isActive, user?.isLocked);
   const reminderTargetMissing = Boolean(detail?.task.isMultiDepartment && (!taskRoute || !responsibleUserId));
   const selectedTaskPath = selectedTask ? `/tasks/${encodeURIComponent(selectedTask.id)}` : "";
+  const eligibleAlertRoutes = detail?.task.isMultiDepartment
+    ? detail.routes.filter((route) =>
+        ["PENDING", "ACCEPTED"].includes(
+          text(read(route, "routeStatus", "route_status")).toUpperCase(),
+        ),
+      )
+    : [];
+  const alertRoute =
+    eligibleAlertRoutes.find((route) => text(route.id) === alertRouteId) ?? null;
+  const alertDepartmentId = detail?.task.isMultiDepartment
+    ? text(alertRoute && read(alertRoute, "departmentId", "department_id"))
+    : detail?.task.departmentId ?? "";
+  const alertResponsibleUserId = detail?.task.isMultiDepartment
+    ? routeResponsibleUserId(alertRoute)
+    : responsibleUserId;
+  const alertResponsibleAssignment = detail?.assignments.find(
+    (assignment) => assignmentUserId(assignment) === alertResponsibleUserId,
+  );
+  const embeddedAlertRecipient = record(
+    alertRoute?.responsibleUser ??
+      alertRoute?.responsible_user ??
+      alertResponsibleAssignment?.user,
+  );
+  const taskResponsibleOption = alertResponsibleUserId
+    ? normalizeOption(
+        {
+          ...embeddedAlertRecipient,
+          id: alertResponsibleUserId,
+          fullName:
+            embeddedAlertRecipient?.fullName ??
+            embeddedAlertRecipient?.full_name ??
+            embeddedAlertRecipient?.name ??
+            (detail?.task.isMultiDepartment
+              ? alertRoute?.responsibleUserName ??
+                alertRoute?.responsible_user_name
+              : detail?.task.responsibleUserName) ??
+            alertResponsibleUserId,
+          departmentId:
+            embeddedAlertRecipient?.departmentId ??
+            embeddedAlertRecipient?.department_id ??
+            alertDepartmentId,
+          isActive:
+            embeddedAlertRecipient?.isActive ??
+            embeddedAlertRecipient?.is_active ??
+            true,
+          isLocked:
+            embeddedAlertRecipient?.isLocked ??
+            embeddedAlertRecipient?.is_locked ??
+            false,
+        },
+        "user",
+      )
+    : null;
+  const alertRecipientUsers = taskResponsibleOption
+    ? users.some((person) => person.id === taskResponsibleOption.id)
+      ? users.map((person) =>
+          person.id === taskResponsibleOption.id
+            ? {
+                ...taskResponsibleOption,
+                ...person,
+                departmentId: person.departmentId || taskResponsibleOption.departmentId,
+                email: person.email || taskResponsibleOption.email,
+                roles: person.roles?.length
+                  ? person.roles
+                  : taskResponsibleOption.roles,
+              }
+            : person,
+        )
+      : [...users, taskResponsibleOption]
+    : users;
+  const alertRecipients = getTaskAlertRecipients(alertRecipientUsers, {
+    recipientType: alertRecipientType,
+    responsibleUserId: alertResponsibleUserId,
+    departmentId: alertDepartmentId,
+    senderRoles: userRoles,
+  });
+  const selectedAlertRecipient = alertRecipients.find(
+    (person) => person.id === alertRecipientId,
+  );
+  const alertHistoryPageCount = Math.max(1, Math.ceil(alertHistory.total / 5));
+
+  useEffect(() => {
+    if (!showTaskAlerts || !selectedTask || !canSendAlerts) return;
+    let active = true;
+    void apiRequest<unknown>(
+      `/tasks/${encodeURIComponent(selectedTask.id)}/alerts?page=${alertHistoryPage}&limit=5`,
+    )
+      .then((response) => {
+        const payload = record(unwrap(response));
+        if (!payload || !Array.isArray(payload.items)) {
+          throw new Error("API không trả về lịch sử cảnh báo hợp lệ.");
+        }
+        if (!active) return;
+        const count = (key: string) => {
+          const value = Number(payload[key]);
+          return Number.isFinite(value) && value >= 0 ? value : 0;
+        };
+        setAlertHistory({
+          items: payload.items.map(record).filter(
+            (item): item is Record<string, unknown> => Boolean(item),
+          ),
+          total: count("total"),
+          sent: count("sent"),
+          failed: count("failed"),
+          pending: count("pending"),
+        });
+      })
+      .catch((requestError: unknown) => {
+        if (!active) return;
+        setAlertHistoryError(
+          requestError instanceof Error
+            ? requestError.message
+            : "Không thể tải lịch sử cảnh báo.",
+        );
+      })
+      .finally(() => {
+        if (active) setAlertHistoryLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [
+    alertHistoryPage,
+    alertHistoryRefresh,
+    canSendAlerts,
+    selectedTask,
+    showTaskAlerts,
+  ]);
+
+  const openTaskAlerts = () => {
+    const initialRoute = eligibleAlertRoutes.find(
+      (route) => text(route.id) === effectiveRouteId,
+    ) ?? eligibleAlertRoutes[0];
+    const mainAssignment = activeTaskAssignments.find(
+      (assignment) =>
+        text(
+          assignment.assignmentType ??
+            assignment.assignment_type ??
+            assignment.role,
+        ).toUpperCase() === "MAIN",
+    );
+    setAlertRouteId(text(initialRoute?.id));
+    setAlertRecipientType("RESPONSIBLE");
+    setAlertMethod("IN_APP");
+    const initialResponsibleId = detail?.task.isMultiDepartment
+      ? routeResponsibleUserId(initialRoute ?? null)
+      : responsibleUserId ||
+        (mainAssignment ? assignmentUserId(mainAssignment) : "");
+    setAlertRecipientId(initialResponsibleId);
+    setAlertMessage(
+      `Đề nghị khẩn trương xử lý công việc: ${detail?.task.title ?? selectedTask?.title ?? ""}`,
+    );
+    setAlertHistoryPage(1);
+    setAlertHistory({ items: [], total: 0, sent: 0, failed: 0, pending: 0 });
+    setAlertHistoryLoading(true);
+    setAlertHistoryError(null);
+    setShowTaskAlerts(true);
+  };
+
+  useEffect(() => {
+    if (
+      !pendingAlertTaskId.current ||
+      detail?.task.id !== pendingAlertTaskId.current
+    ) {
+      return;
+    }
+    pendingAlertTaskId.current = null;
+    const timeoutId = window.setTimeout(() => {
+      const eligibleRoutes = detail.task.isMultiDepartment
+        ? detail.routes.filter((route) =>
+            ["PENDING", "ACCEPTED"].includes(
+              text(read(route, "routeStatus", "route_status")).toUpperCase(),
+            ),
+          )
+        : [];
+      const initialRoute = eligibleRoutes.find(
+        (route) => text(route.id) === selectedRouteId,
+      ) ?? eligibleRoutes.find(
+        (route) =>
+          text(read(route, "departmentId", "department_id")) ===
+          accountDepartmentId,
+      ) ?? eligibleRoutes[0];
+      setAlertRouteId(text(initialRoute?.id));
+      setAlertRecipientType("RESPONSIBLE");
+      setAlertMethod("IN_APP");
+      const mainAssignment = detail.assignments.find(
+        (assignment) =>
+          text(
+            assignment.assignmentType ??
+              assignment.assignment_type ??
+              assignment.role,
+          ).toUpperCase() === "MAIN",
+      );
+      const initialResponsibleId = detail.task.isMultiDepartment
+        ? routeResponsibleUserId(initialRoute ?? null)
+        : detail.task.responsibleUserId ||
+          (mainAssignment ? assignmentUserId(mainAssignment) : "");
+      setAlertRecipientId(initialResponsibleId);
+      setAlertMessage(`Đề nghị khẩn trương xử lý công việc: ${detail.task.title}`);
+      setAlertHistoryPage(1);
+      setAlertHistory({ items: [], total: 0, sent: 0, failed: 0, pending: 0 });
+      setAlertHistoryLoading(true);
+      setAlertHistoryError(null);
+      setShowTaskAlerts(true);
+    }, 0);
+    return () => window.clearTimeout(timeoutId);
+  }, [accountDepartmentId, detail, selectedRouteId]);
+
+  const submitTaskAlert = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!selectedTask || !detail || !selectedAlertRecipient || alertSubmitting) return;
+    if (detail.task.isMultiDepartment && !alertRoute) {
+      setNotice({ type: "error", text: "Vui lòng chọn tuyến đang chờ hoặc đã tiếp nhận." });
+      return;
+    }
+    if (alertMethod === "EMAIL" && !selectedAlertRecipient.email?.trim()) {
+      setNotice({ type: "error", text: "Tài khoản này chưa có địa chỉ email." });
+      return;
+    }
+
+    setAlertSubmitting(true);
+    setNotice(null);
+    try {
+      const response = await apiRequest<unknown>(
+        `/tasks/${encodeURIComponent(selectedTask.id)}/alerts`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            recipientId: selectedAlertRecipient.id,
+            recipientType: alertRecipientType,
+            method: alertMethod,
+            message: alertMessage.trim(),
+            ...(detail.task.isMultiDepartment ? { routeId: alertRouteId } : {}),
+          }),
+        },
+      );
+      const incrementAlertCount = (current: Task[]) =>
+        current.map((task) =>
+          task.id === selectedTask.id
+            ? { ...task, alertCount: task.alertCount + 1 }
+            : task,
+        );
+      setTasks(incrementAlertCount);
+      setMyTasks(incrementAlertCount);
+      setInboxTasks(incrementAlertCount);
+      const responseRecord = record(unwrap(response));
+      const alertRecord = record(responseRecord?.alert);
+      const status = text(responseRecord?.status ?? alertRecord?.status).toUpperCase();
+      if (status === "PENDING") {
+        setNotice({
+          type: "success",
+          text: "Cảnh báo đã được ghi nhận nhưng trạng thái gửi đang chờ xác nhận. Vui lòng kiểm tra lịch sử trước khi gửi lại.",
+        });
+      } else if (status === "FAILED") {
+        setNotice({
+          type: "error",
+          text: "Cảnh báo đã được ghi nhận nhưng lần gửi này thất bại. Kiểm tra lịch sử trước khi thử lại.",
+        });
+      } else {
+        setNotice({ type: "success", text: "Đã gửi cảnh báo đến tài khoản được chọn." });
+      }
+      setAlertHistoryLoading(true);
+      setAlertHistoryError(null);
+      setAlertHistoryRefresh((current) => current + 1);
+    } catch (requestError) {
+      setNotice({
+        type: "error",
+        text: requestError instanceof Error
+          ? requestError.message
+          : "Không thể gửi cảnh báo.",
+      });
+    } finally {
+      setAlertSubmitting(false);
+    }
+  };
+
+  const closeTaskAlerts = () => {
+    setShowTaskAlerts(false);
+    if (!taskId && suppressTaskDetailDialog) {
+      setSuppressTaskDetailDialog(false);
+      setSelectedTask(null);
+      setDetail(null);
+      setDetailLoading(false);
+    }
+  };
+
+  const applySummaryFilter = (filter: TaskSummaryFilter) => {
+    const params = new URLSearchParams(searchParams.toString());
+    params.delete("status");
+    params.delete("statusGroup");
+    params.delete("overdue");
+
+    if (filter === "active") {
+      params.set("statusGroup", "active");
+      setStatusFilter("ACTIVE");
+    } else if (filter === "overdue") {
+      params.set("overdue", "true");
+      setStatusFilter("all");
+    } else if (filter === "completed") {
+      params.set("status", "COMPLETED");
+      setStatusFilter("COMPLETED");
+    } else {
+      setStatusFilter("all");
+    }
+
+    setOverdueFilter(filter === "overdue" ? "true" : "all");
+    setPage(1);
+    const query = params.toString();
+    router.push(query ? `${pathname}?${query}` : pathname, { scroll: false });
+  };
+
+  const isSummaryFilterActive = (filter: TaskSummaryFilter) => {
+    if (filter === "active") return statusFilter === "ACTIVE";
+    if (filter === "overdue") return overdueFilter === "true";
+    if (filter === "completed") return statusFilter === "COMPLETED";
+    return statusFilter === "all" && overdueFilter === "all";
+  };
 
   return (
     <div className="space-y-4">
@@ -1635,15 +2028,25 @@ export default function TaskWorkspace({
       <section className="rounded-2xl bg-gradient-to-br from-[#0e3060] via-[#124987] to-[#2775c7] p-3 text-white shadow-lg sm:p-4">
         <div className={`grid grid-cols-2 gap-2 ${hasPermission("TASK_CREATE") ? "md:grid-cols-5" : "md:grid-cols-4"}`}>
           {[
-            { label: "Tổng công việc", value: statusCounts.total, icon: ClipboardList },
-            { label: "Đang xử lý", value: statusCounts.active, icon: Clock3 },
-            { label: "Quá hạn", value: statusCounts.overdue, icon: AlertTriangle },
-            { label: "Hoàn thành", value: statusCounts.completed, icon: CheckCircle2 },
-          ].map(({ label, value, icon: Icon }) => (
-            <div key={label} className="rounded-xl border border-white/15 bg-white/10 px-3 py-2">
+            { label: "Tổng công việc", value: statusCounts.total, icon: ClipboardList, filter: "all" as const },
+            { label: "Đang xử lý", value: statusCounts.active, icon: Clock3, filter: "active" as const },
+            { label: "Quá hạn", value: statusCounts.overdue, icon: AlertTriangle, filter: "overdue" as const },
+            { label: "Hoàn thành", value: statusCounts.completed, icon: CheckCircle2, filter: "completed" as const },
+          ].map(({ label, value, icon: Icon, filter }) => (
+            <button
+              key={label}
+              type="button"
+              onClick={() => applySummaryFilter(filter)}
+              aria-pressed={isSummaryFilterActive(filter)}
+              className={`w-full rounded-xl border px-3 py-2 text-left transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white ${
+                isSummaryFilterActive(filter)
+                  ? "border-white/60 bg-white/25 ring-2 ring-white/25"
+                  : "border-white/15 bg-white/10 hover:bg-white/20"
+              }`}
+            >
               <div className="flex items-center justify-between gap-1 text-[11px] text-blue-100"><span className="truncate">{label}</span><Icon className="h-3.5 w-3.5 shrink-0" /></div>
               <div className="mt-0.5 text-xl font-bold">{value}</div>
-            </div>
+            </button>
           ))}
           {hasPermission("TASK_CREATE") && (
             <button
@@ -1779,6 +2182,30 @@ export default function TaskWorkspace({
                   </td>
                   <td className="px-4 py-2.5"><span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${statusStyle(task.status)}`}>{STATUS_LABELS[task.status]}</span></td>
                   <td className="pl-4 py-2.5 text-right">
+                    {canSendAlerts && (
+                      <button
+                        type="button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setSuppressTaskDetailDialog(true);
+                          pendingAlertTaskId.current = task.id;
+                          void openDetail(task);
+                        }}
+                        disabled={Boolean(activeAction) || alertSubmitting}
+                        className="mr-1 inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-100 disabled:cursor-not-allowed disabled:opacity-50"
+                        aria-label={`Gửi cảnh báo cho ${task.title}; đã gửi ${task.alertCount} lần`}
+                        title={task.alertCount ? `Đã gửi ${task.alertCount} lần cảnh báo` : "Gửi cảnh báo"}
+                      >
+                        {task.alertCount > 0 ? (
+                          <span className="inline-flex min-w-6 items-center justify-center rounded-md bg-blue-700 px-2 py-0.5 text-sm font-extrabold leading-none text-white shadow-sm">
+                            {task.alertCount}
+                          </span>
+                        ) : (
+                          <ShieldAlert className="h-4 w-4" />
+                        )}
+                        <span>GỬI CẢNH BÁO</span>
+                      </button>
+                    )}
                     {hasPermission("TASK_DELETE") && (
                       <button
                         type="button"
@@ -1977,7 +2404,7 @@ export default function TaskWorkspace({
         </section>
       )}
 
-      {selectedTask && detail && (
+      {selectedTask && detail && (!suppressTaskDetailDialog || Boolean(taskId)) && (
         <div
           className={
             taskId
@@ -2343,6 +2770,17 @@ export default function TaskWorkspace({
                         </ul>
                       </div>
                     )}
+                    {canSendAlerts && (
+                      <button
+                        type="button"
+                        className={`${buttonClass} mt-4 w-full`}
+                        disabled={Boolean(activeAction) || alertSubmitting}
+                        onClick={openTaskAlerts}
+                      >
+                        <ShieldAlert className="h-4 w-4" />
+                        GỬI CẢNH BÁO
+                      </button>
+                    )}
                     {canRemind && (
                       <div className="group relative mt-4 w-full">
                         <span
@@ -2350,7 +2788,7 @@ export default function TaskWorkspace({
                           role="tooltip"
                           className="invisible absolute bottom-full left-1/2 z-10 mb-2 w-max max-w-[min(20rem,calc(100vw-3rem))] -translate-x-1/2 rounded-lg bg-slate-900 px-3 py-2 text-center text-xs font-medium leading-5 text-white opacity-0 shadow-lg transition-opacity group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100"
                         >
-                          Gửi email nhắc việc đến cán bộ phụ trách
+                          Gửi email nhắc việc nhanh đến cán bộ phụ trách
                         </span>
                         <button
                           type="button"
@@ -2364,7 +2802,7 @@ export default function TaskWorkspace({
                           ) : (
                             <MailWarning className="h-4 w-4" />
                           )}
-                          {activeAction === "remind" ? "ĐANG GỬI..." : "GỬI CẢNH BÁO"}
+                          {activeAction === "remind" ? "ĐANG GỬI..." : "NHẮC VIỆC QUA EMAIL"}
                         </button>
                         {reminderTargetMissing && (
                           <p className="mt-2 text-xs text-slate-500">Chưa xác định được phòng ban hoặc người phụ trách để gửi cảnh báo.</p>
@@ -2538,6 +2976,353 @@ export default function TaskWorkspace({
                 )}
                 {detailTab === "history" && <div className="space-y-4"><TimelineList items={detail.history} empty="Chưa có lịch sử thao tác." heading="Lịch sử hoạt động" translateActions users={users} /></div>}
               </main>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {showTaskAlerts && selectedTask && detail && (
+        <div
+          className="fixed inset-0 z-[90] flex items-end justify-center bg-slate-950/60 p-0 backdrop-blur-sm sm:items-center sm:p-5"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !alertSubmitting) {
+              closeTaskAlerts();
+            }
+          }}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="task-alert-heading"
+            className="max-h-[92vh] w-full max-w-5xl overflow-y-auto rounded-t-3xl bg-slate-50 shadow-2xl sm:rounded-3xl"
+          >
+            <header className="sticky top-0 z-10 flex items-start gap-3 border-b border-slate-200 bg-white/95 px-5 py-4 backdrop-blur sm:px-7">
+              <div className="min-w-0 flex-1">
+                <h2 id="task-alert-heading" className="text-lg font-bold text-slate-900">
+                  Gửi cảnh báo - {detail.task.title}
+                </h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Đóng gửi cảnh báo"
+                disabled={alertSubmitting}
+                className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 disabled:opacity-50"
+                onClick={closeTaskAlerts}
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </header>
+
+            <div className="grid gap-4 p-4 sm:p-6 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
+              <form onSubmit={submitTaskAlert} className={`${panelClass} space-y-4`}>
+                {detail.task.isMultiDepartment && (
+                  <label className="block text-sm font-semibold text-slate-700">
+                    Tuyến xử lý *
+                    <select
+                      required
+                      className={`${inputClass} mt-1.5`}
+                      value={alertRouteId}
+                      disabled={!eligibleAlertRoutes.length || alertSubmitting}
+                      onChange={(event) => {
+                        setAlertRouteId(event.target.value);
+                        setAlertRecipientId("");
+                      }}
+                    >
+                      <option value="">Chọn tuyến đang chờ hoặc đã tiếp nhận</option>
+                      {eligibleAlertRoutes.map((route) => {
+                        const departmentId = text(read(route, "departmentId", "department_id"));
+                        const departmentName = text(
+                          route.departmentName ??
+                            route.department_name ??
+                            record(route.department)?.name,
+                        ) || departments.find((item) => item.id === departmentId)?.name || departmentId;
+                        const routeStatus = text(
+                          read(route, "routeStatus", "route_status"),
+                        ).toUpperCase();
+                        return (
+                          <option key={text(route.id)} value={text(route.id)}>
+                            {departmentName} · {routeStatus === "PENDING" ? "Chờ tiếp nhận" : "Đã tiếp nhận"}
+                          </option>
+                        );
+                      })}
+                    </select>
+                    {!eligibleAlertRoutes.length && (
+                      <span className="mt-1 block text-xs font-normal text-amber-700">
+                        Nhiệm vụ chưa có tuyến đang chờ hoặc đã tiếp nhận để gửi cảnh báo.
+                      </span>
+                    )}
+                  </label>
+                )}
+
+                <label className="block text-sm font-semibold text-slate-700">
+                  Loại người nhận *
+                  <select
+                    className={`${inputClass} mt-1.5`}
+                    value={alertRecipientType}
+                    disabled={alertSubmitting}
+                    onChange={(event) => {
+                      setAlertRecipientType(event.target.value as TaskAlertRecipientType);
+                      setAlertRecipientId("");
+                    }}
+                  >
+                    <option value="RESPONSIBLE">Cán bộ phụ trách hiện tại</option>
+                    {hasTaskAlertRole(userRoles, "LANH_DAO_CO_QUAN") && (
+                      <option value="DEPARTMENT_LEADER">Lãnh đạo phòng ban</option>
+                    )}
+                  </select>
+                </label>
+
+                <label className="block text-sm font-semibold text-slate-700">
+                  Tài khoản nhận *
+                  <select
+                    required
+                    className={`${inputClass} mt-1.5`}
+                    value={alertRecipientId}
+                    disabled={!alertRecipients.length || alertSubmitting}
+                    onChange={(event) => setAlertRecipientId(event.target.value)}
+                  >
+                    <option value="">Chọn tài khoản</option>
+                    {alertRecipients.map((person) => (
+                      <option key={person.id} value={person.id}>
+                        {person.name}{person.email ? ` · ${person.email}` : ""}
+                      </option>
+                    ))}
+                  </select>
+                  {!alertRecipients.length && (
+                    <span className="mt-1 block text-xs font-normal text-amber-700">
+                      {alertRecipientType === "RESPONSIBLE"
+                        ? "Không tìm thấy cán bộ phụ trách hiện tại đang hoạt động và chưa khóa."
+                        : "Không tìm thấy lãnh đạo phòng đang hoạt động và chưa khóa trong phòng ban này."}
+                    </span>
+                  )}
+                  {alertMethod === "EMAIL" && selectedAlertRecipient && !selectedAlertRecipient.email?.trim() && (
+                    <span className="mt-1 block text-xs font-normal text-rose-700">
+                      Tài khoản này chưa có email nên không thể chọn phương thức gửi email.
+                    </span>
+                  )}
+                </label>
+
+                <fieldset>
+                  <legend className="text-sm font-semibold text-slate-700">
+                    Phương thức gửi *
+                  </legend>
+                  <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                    {([
+                      {
+                        value: "IN_APP",
+                        title: "Thông báo nội bộ",
+                        description: "Gửi qua hệ thống.",
+                      },
+                      {
+                        value: "EMAIL",
+                        title: "Email",
+                        description: "Gửi đến địa chỉ email.",
+                      },
+                    ] as const).map((method) => (
+                      <label
+                        key={method.value}
+                        className={`cursor-pointer rounded-xl border p-3 transition ${
+                          alertMethod === method.value
+                            ? "border-blue-500 bg-blue-50 ring-2 ring-blue-100"
+                            : "border-slate-200 bg-white hover:border-slate-300"
+                        }`}
+                      >
+                        <span className="flex items-start gap-2">
+                          <input
+                            type="radio"
+                            name="task-alert-method"
+                            value={method.value}
+                            checked={alertMethod === method.value}
+                            disabled={alertSubmitting}
+                            onChange={() => setAlertMethod(method.value)}
+                            className="mt-1 accent-blue-700"
+                          />
+                          <span>
+                            <span className="block text-sm font-semibold text-slate-800">
+                              {method.title}
+                            </span>
+                            <span className="mt-1 block text-xs leading-5 text-slate-500">
+                              {method.description}
+                            </span>
+                          </span>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
+
+                <label className="block text-sm font-semibold text-slate-700">
+                  Nội dung cảnh báo *
+                  <textarea
+                    required
+                    className={`${inputClass} mt-1.5 min-h-28`}
+                    value={alertMessage}
+                    disabled={alertSubmitting}
+                    onChange={(event) => setAlertMessage(event.target.value)}
+                    placeholder="Nhập nội dung cần gửi..."
+                  />
+                </label>
+
+                <button
+                  type="submit"
+                  className={`${buttonClass} w-full`}
+                  disabled={
+                    alertSubmitting ||
+                    !selectedAlertRecipient ||
+                    !alertMessage.trim() ||
+                    (alertMethod === "EMAIL" && !selectedAlertRecipient.email?.trim()) ||
+                    (detail.task.isMultiDepartment && !alertRoute)
+                  }
+                >
+                  {alertSubmitting ? (
+                    <LoaderCircle className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <ShieldAlert className="h-4 w-4" />
+                  )}
+                  {alertSubmitting ? "ĐANG GỬI..." : "GỬI CẢNH BÁO"}
+                </button>
+              </form>
+
+              <section className={`${panelClass} min-w-0`}>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Lịch sử cảnh báo
+                    </h3>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+                      <span role="img" aria-label={`${alertHistory.total} lần gửi`} title={`${alertHistory.total} lần gửi`} className="inline-flex items-center gap-1">
+                        <Send aria-hidden="true" className="h-3.5 w-3.5" />
+                        {alertHistory.total}
+                      </span>
+                      <span role="img" aria-label={`${alertHistory.sent} thành công`} title={`${alertHistory.sent} thành công`} className="inline-flex items-center gap-1 text-emerald-700">
+                        <CheckCircle2 aria-hidden="true" className="h-3.5 w-3.5" />
+                        {alertHistory.sent}
+                      </span>
+                      <span role="img" aria-label={`${alertHistory.failed} thất bại`} title={`${alertHistory.failed} thất bại`} className="inline-flex items-center gap-1 text-rose-700">
+                        <AlertCircle aria-hidden="true" className="h-3.5 w-3.5" />
+                        {alertHistory.failed}
+                      </span>
+                      <span role="img" aria-label={`${alertHistory.pending} chờ xác nhận`} title={`${alertHistory.pending} chờ xác nhận`} className="inline-flex items-center gap-1 text-amber-700">
+                        <Clock3 aria-hidden="true" className="h-3.5 w-3.5" />
+                        {alertHistory.pending}
+                      </span>
+                    </div>
+                  </div>
+                  <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-600">
+                    Trang {alertHistoryPage} / {alertHistoryPageCount}
+                  </span>
+                </div>
+
+                {alertHistoryError && (
+                  <p role="alert" className="mt-3 rounded-lg bg-rose-50 p-3 text-sm text-rose-700">
+                    {alertHistoryError}
+                  </p>
+                )}
+                {alertHistoryLoading ? (
+                  <div className="py-8 text-center text-sm text-slate-500">
+                    <LoaderCircle className="mx-auto mb-2 h-5 w-5 animate-spin text-blue-700" />
+                    Đang tải lịch sử...
+                  </div>
+                ) : alertHistory.items.length ? (
+                  <div className="mt-3 space-y-2">
+                    {alertHistory.items.map((item, index) => {
+                      const sender = record(item.sender ?? item.senderUser ?? item.sender_user);
+                      const recipient = record(item.recipient ?? item.recipientUser ?? item.recipient_user);
+                      const senderName = text(
+                        item.senderName ?? item.sender_name ??
+                          sender?.fullName ?? sender?.full_name ?? sender?.name ?? item.sender,
+                      ) || "Không xác định";
+                      const recipientName = text(
+                        item.recipientName ?? item.recipient_name ??
+                          recipient?.fullName ?? recipient?.full_name ?? recipient?.name ?? item.recipient,
+                      ) || "Không xác định";
+                      const status = text(item.status).toUpperCase();
+                      const method = text(item.method).toUpperCase();
+                      const statusStyleName = status === "FAILED"
+                        ? "bg-rose-50 text-rose-700"
+                        : status === "PENDING"
+                          ? "bg-amber-50 text-amber-800"
+                          : "bg-emerald-50 text-emerald-700";
+                      const statusLabel = status === "FAILED"
+                        ? "Thất bại"
+                        : status === "PENDING"
+                          ? "Chờ xác nhận"
+                          : status === "SENT" || status === "SUCCESS"
+                            ? "Đã gửi"
+                            : status || "Không rõ";
+                      const timestamp = text(
+                        item.sentAt ?? item.sent_at ?? item.createdAt ?? item.created_at,
+                      );
+                      return (
+                        <article
+                          key={text(item.id) || `${alertHistoryPage}-${index}`}
+                          className="rounded-xl border border-slate-200 bg-slate-50 p-3"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <p className="min-w-0 text-sm font-semibold text-slate-800">
+                              {recipientName}
+                            </p>
+                            <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+                              <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${statusStyleName}`}>
+                                {statusLabel}
+                              </span>
+                            </div>
+                          </div>
+                          <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                            <span
+                              className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                                method === "EMAIL"
+                                  ? "border-violet-200 bg-violet-50 text-violet-700"
+                                  : "border-blue-200 bg-blue-50 text-blue-700"
+                              }`}
+                            >
+                              {method === "EMAIL" ? "Email" : "Thông báo nội bộ"}
+                            </span>
+                            <span>Người gửi: {senderName}</span>
+                            {timestamp && <span>· {displayDateTime(timestamp)}</span>}
+                          </p>
+                          <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-5 text-slate-600">
+                            {text(item.message ?? item.content) || "Không có nội dung"}
+                          </p>
+                        </article>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="py-8 text-center text-sm text-slate-500">
+                    {alertHistoryError ? "Chưa thể tải lịch sử cảnh báo." : "Chưa có cảnh báo nào cho công việc này."}
+                  </p>
+                )}
+
+                <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3">
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1 rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+                    disabled={alertHistoryPage <= 1 || alertHistoryLoading}
+                    onClick={() => {
+                      setAlertHistoryLoading(true);
+                      setAlertHistoryError(null);
+                      setAlertHistoryPage((current) => Math.max(1, current - 1));
+                    }}
+                  >
+                    <ArrowLeft className="h-4 w-4" />
+                    Trước
+                  </button>
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1 rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+                    disabled={alertHistoryPage >= alertHistoryPageCount || alertHistoryLoading}
+                    onClick={() => {
+                      setAlertHistoryLoading(true);
+                      setAlertHistoryError(null);
+                      setAlertHistoryPage((current) => Math.min(alertHistoryPageCount, current + 1));
+                    }}
+                  >
+                    Sau
+                    <ArrowRight className="h-4 w-4" />
+                  </button>
+                </div>
+              </section>
             </div>
           </section>
         </div>
