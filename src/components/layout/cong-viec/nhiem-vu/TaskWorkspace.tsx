@@ -11,6 +11,7 @@ import { canSendTaskReminder } from "@/lib/task-reminder";
 import { isTaskOverdue } from "@/lib/task-overdue";
 import { buildTaskFilterQuery } from "@/lib/task-filter-query";
 import { departmentAssignment, departmentRoleLabel } from "@/lib/task-departments";
+import { createTaskExcel, taskExcelFileName, taskSourceFileUrl } from "@/lib/task-excel";
 import { loadIncomingDocumentItems } from "@/lib/document-page";
 import { TASK_FILE_ACCEPT, taskCreateBody, taskFileError } from "@/lib/task-source";
 import {
@@ -887,7 +888,9 @@ export default function TaskWorkspace({
     initialFilters?.departmentId ?? "",
   );
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
   const [isLoading, setIsLoading] = useState(true);
+  const [isExporting, setIsExporting] = useState(false);
   const [isLoadingOptions, setIsLoadingOptions] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [deletingTaskId, setDeletingTaskId] = useState<string | null>(null);
@@ -1086,7 +1089,6 @@ export default function TaskWorkspace({
     statusFilter,
     visibleTasks,
   ]);
-  const pageSize = 10;
   const pageCount = Math.max(1, Math.ceil(filteredTasks.length / pageSize));
   const currentPage = Math.min(page, pageCount);
   const pageTasks = filteredTasks.slice((currentPage - 1) * pageSize, currentPage * pageSize);
@@ -2013,6 +2015,60 @@ export default function TaskWorkspace({
     return statusFilter === "all" && overdueFilter === "all";
   };
 
+  const exportTasks = async () => {
+    setIsExporting(true);
+    setNotice(null);
+    try {
+      const tasksWithSources: Task[] = [];
+      for (let index = 0; index < filteredTasks.length; index += 10) {
+        const batch = filteredTasks.slice(index, index + 10);
+        const resolved = await Promise.all(batch.map(async (task) => {
+          if (task.documentId || task.sourceFile) return task;
+          try {
+            return normalizeTask(unwrap(await apiRequest<unknown>(
+              `/tasks/${encodeURIComponent(task.id)}`,
+            )));
+          } catch (detailError) {
+            throw new Error(
+              `Không thể tải văn bản nguồn của "${task.title}": ${detailError instanceof Error ? detailError.message : "Vui lòng thử lại."}`,
+            );
+          }
+        }));
+        tasksWithSources.push(...resolved);
+      }
+      const rows = filteredTasks.map((task, index) => ({
+        title: task.title,
+        priority: priorityLabel(task.priority),
+        important: task.isImportant ? "Có" : "Không",
+        confidential: task.isConfidential ? "Có" : "Không",
+        responsible: task.isMultiDepartment ? "Theo từng phòng" : task.responsibleUserName || "Chưa phân công",
+        department: task.isMultiDepartment ? "Nhiều phòng ban" : task.departmentName || "Chưa có phòng ban",
+        dueDate: displayDate(task.dueDate),
+        deadline: isTaskOverdue(task.dueDate, task.status) ? "Quá hạn" : deadlineReminder(task)?.label ?? "",
+        status: STATUS_LABELS[task.status],
+        sourceFileUrl: taskSourceFileUrl(tasksWithSources[index]),
+      }));
+      const buffer = await createTaskExcel(rows);
+      const url = URL.createObjectURL(new Blob([new Uint8Array(buffer)], {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = taskExcelFileName(new Date());
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 0);
+    } catch (exportError) {
+      setNotice({
+        type: "error",
+        text: exportError instanceof Error
+          ? `Không thể xuất Excel: ${exportError.message}`
+          : "Không thể xuất Excel. Vui lòng thử lại.",
+      });
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       {notice && (
@@ -2086,6 +2142,15 @@ export default function TaskWorkspace({
                 <Icon className="h-4 w-4" />{label}
               </button>
             ))}
+            <button
+              type="button"
+              onClick={() => void exportTasks()}
+              disabled={isLoading || isExporting || filteredTasks.length === 0}
+              className="inline-flex items-center gap-2 rounded-xl border border-blue-200 px-3 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {isExporting ? <LoaderCircle className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+              Xuất Excel
+            </button>
           </div>
         </div>
         <div className="grid gap-2 border-b border-slate-100 py-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -2232,9 +2297,55 @@ export default function TaskWorkspace({
             </tbody>
           </table>
         </div>
-        <div className="flex items-center justify-between border-t border-slate-100 pt-3 text-sm">
-          <span className="text-slate-500">Trang {currentPage}/{pageCount}</span>
-          <div className="flex gap-2"><button type="button" className="rounded-lg border border-slate-200 px-3 py-2 disabled:opacity-40" disabled={currentPage <= 1} onClick={() => setPage((value) => value - 1)}>Trước</button><button type="button" className="rounded-lg border border-slate-200 px-3 py-2 disabled:opacity-40" disabled={currentPage >= pageCount} onClick={() => setPage((value) => value + 1)}>Tiếp</button></div>
+        <div className="flex flex-col gap-3 border-t border-slate-100 pt-3 text-sm sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-slate-500">
+            Hiển thị{" "}
+            <b>
+              {filteredTasks.length ? (currentPage - 1) * pageSize + 1 : 0}–
+              {Math.min(currentPage * pageSize, filteredTasks.length)}
+            </b>{" "}
+            trong <b>{filteredTasks.length}</b> kết quả.
+          </p>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-2 text-slate-600">
+              <span>Số bản ghi mỗi trang</span>
+              <select
+                aria-label="Số bản ghi mỗi trang"
+                value={pageSize}
+                onChange={(event) => {
+                  setPageSize(Number(event.target.value));
+                  setPage(1);
+                }}
+                className="h-9 rounded-lg border border-slate-300 bg-white px-2 text-sm text-slate-700 outline-none focus:border-blue-600 focus:ring-4 focus:ring-blue-600/10"
+              >
+                <option value={10}>10</option>
+                <option value={20}>20</option>
+                <option value={50}>50</option>
+                <option value={100}>100</option>
+              </select>
+            </label>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                className="rounded-lg border border-slate-200 px-3 py-2 disabled:opacity-40"
+                disabled={currentPage <= 1}
+                onClick={() => setPage((value) => value - 1)}
+              >
+                Trước
+              </button>
+              <span aria-live="polite">
+                Trang {currentPage}/{pageCount}
+              </span>
+              <button
+                type="button"
+                className="rounded-lg border border-slate-200 px-3 py-2 disabled:opacity-40"
+                disabled={currentPage >= pageCount}
+                onClick={() => setPage((value) => value + 1)}
+              >
+                Tiếp
+              </button>
+            </div>
+          </div>
         </div>
       </section>
 

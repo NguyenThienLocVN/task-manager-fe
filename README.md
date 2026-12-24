@@ -108,6 +108,9 @@ do not create incoming documents. The backend must apply the task source-file
 migration (and grant its database role the documented table permissions).
 Uploaded sources can be downloaded from task details and are separate from
 result files; the backend validates file signatures and Office archives.
+The task list's Excel export includes links on `https://qlcv.aiphuongtankhai.vn`
+to source files for all matching tasks. Opening a link requires an authenticated
+account with access to the file.
 
 For shared tasks, the workspace loads the routes when the task is opened,
 including from a notification. Organization leaders can select a route;
