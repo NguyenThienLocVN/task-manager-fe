@@ -11,6 +11,7 @@ import { canSendTaskReminder } from "@/lib/task-reminder";
 import { isTaskOverdue } from "@/lib/task-overdue";
 import { buildTaskFilterQuery } from "@/lib/task-filter-query";
 import { departmentAssignment, departmentRoleLabel } from "@/lib/task-departments";
+import { canDelegateTask } from "@/lib/task-delegation";
 import { createTaskExcel, taskExcelFileName, taskSourceFileUrl } from "@/lib/task-excel";
 import { loadIncomingDocumentItems } from "@/lib/document-page";
 import { TASK_FILE_ACCEPT, taskCreateBody, taskFileError } from "@/lib/task-source";
@@ -1650,9 +1651,18 @@ export default function TaskWorkspace({
     ? detail.routes.find((route) => text(route.id) === effectiveRouteId) ?? null
     : currentTaskRoute(detail?.routes ?? []);
   const selectedDepartmentId = text(taskRoute && read(taskRoute, "departmentId", "department_id"));
-  const filteredSpecialists = users.filter((person) => detail?.task.isMultiDepartment
-    ? person.departmentId === selectedDepartmentId
-    : !person.departmentId || person.departmentId === (detail?.task.departmentId ?? selectedTask?.departmentId));
+  const filteredSpecialists = users.filter((person) => {
+    if (canChooseTaskRoute) {
+      const departmentId = detail?.task.isMultiDepartment
+        ? selectedDepartmentId
+        : detail?.task.departmentId || selectedDepartmentId;
+      return Boolean(departmentId) && person.departmentId === departmentId &&
+        person.id !== String(user?.id ?? "");
+    }
+    return detail?.task.isMultiDepartment
+      ? person.departmentId === selectedDepartmentId
+      : !person.departmentId || person.departmentId === (detail?.task.departmentId ?? selectedTask?.departmentId);
+  });
   const activeTaskAssignments =
     detail?.assignments.filter(
       (item) => item.isActive !== false && item.is_active !== false,
@@ -2812,16 +2822,24 @@ export default function TaskWorkspace({
                           </p>
                         )}
                     </div>
-                    {routeDepartmentLeader && hasPermission("TASK_ASSIGN") &&
-                      (detail.task.isMultiDepartment
-                        ? Boolean(taskRoute) && taskRouteStatus === "ACCEPTED" && ["ASSIGNED", "IN_PROGRESS"].includes(workStatus)
-                        : taskRouteType === "DEPARTMENT" && ["ASSIGNED", "IN_PROGRESS"].includes(detail.task.status)) && (
+                    {canDelegateTask({
+                      hasPermission: hasPermission("TASK_ASSIGN"),
+                      isDepartmentLeader: routeDepartmentLeader,
+                      isOrganizationLeader: canChooseTaskRoute,
+                      isMultiDepartment: detail.task.isMultiDepartment,
+                      hasRoute: Boolean(taskRoute),
+                      routeType: taskRouteType,
+                      routeStatus: taskRouteStatus,
+                      workStatus,
+                      responsibleUserId,
+                    }) && (
                       <div className="mt-5 border-t border-slate-200 pt-4">
                         <h4 className="text-sm font-bold text-slate-900">
                           Phân công chuyên viên
                         </h4>
                         <select
                           className={`${inputClass} mt-3`}
+                          aria-label="Chọn chuyên viên"
                           value={delegateUserId}
                           onChange={(event) =>
                             setDelegateUserId(event.target.value)
@@ -2843,7 +2861,7 @@ export default function TaskWorkspace({
                         <button
                           type="button"
                           className={`${buttonClass} mt-3 w-full`}
-                          disabled={!delegateUserId || Boolean(activeAction)}
+                          disabled={!filteredSpecialists.some((person) => person.id === delegateUserId) || Boolean(activeAction)}
                           onClick={() =>
                             void runTaskAction(
                               "delegate",

@@ -123,6 +123,10 @@ separately. Results and files belong to their respective routes. The issuer
 can complete the shared task independently of the routes, so its average
 progress may remain below 100% and unfinished routes can still be processed.
 Legacy tasks retain their existing workflow without `routeId`.
+Users with `TASK_ASSIGN` and the `LANH_DAO_CO_QUAN` role can delegate an
+assigned, unassigned department task to a user in that department. Shared
+tasks require selecting a pending or accepted department route. The backend remains
+responsible for authorizing delegation and validating the assignee.
 
 The legacy email reminder is shown to users with `TASK_SEND_NOTI` who are
 department leaders, organization leaders, or the task's assigning user. The
